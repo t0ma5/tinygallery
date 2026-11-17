@@ -231,6 +231,7 @@ so the script does that job.)
 7. Open `https://<name>.pages.dev/admin`, log in, set the site name, create albums and upload.
 
 To remove the GitHub icon from the footer, delete the `REPO_URL` line in `wrangler.toml` and deploy again.
+If you changed the code, keep a source link instead (see [License](#license)).
 
 ### Updating an existing install
 
@@ -405,4 +406,8 @@ tinygallery/
 
 ## License
 
-[MIT](LICENSE)
+[GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You may use, change and host it, also for paid
+client work. If you run a changed version where others can use it, you must offer them its source code under the
+same license: point `REPO_URL` in `wrangler.toml` at your public copy and the footer links to it.
+
+The bundled libraries in `public/vendor/` keep their own MIT licenses, and the fonts the SIL Open Font License.

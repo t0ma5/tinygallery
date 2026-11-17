@@ -1,6 +1,7 @@
 {
   "name": "tinygallery",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "npx wrangler pages dev public --port 8788 --ip 127.0.0.1",
