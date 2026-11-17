@@ -608,19 +608,44 @@ select.field { appearance: auto; }
 
 .dropzone small { color: var(--muted); font-size: 12px; }
 
+/* Justified rows: every photo keeps its shape (--r = width / height, set per cell). Each cell starts at the
+   row height and grows in proportion to its width, so a row fills the line and its photos stay equally tall.
+   The spacer after the last cell takes the leftover space, so the last row is not stretched. */
 .photo-grid {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+	--row: 170px;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
 	gap: 8px;
+}
+
+.photo-grid[data-size="s"] { --row: 110px; }
+.photo-grid[data-size="l"] { --row: 260px; }
+
+.photo-grid::after {
+	content: '';
+	flex-grow: 1000000;
 }
 
 .photo-cell {
 	position: relative;
-	aspect-ratio: 1;
+	flex: var(--r, 1) 1 calc(var(--row) * var(--r, 1));
+	min-width: 0;
+	aspect-ratio: var(--r, 1);
 	background: var(--tile);
 	outline: 2px solid transparent;
 	outline-offset: 2px;
+	cursor: zoom-in;
 }
+
+/* Small rows have no room for the buttons: a tap on the photo opens it, select mode deletes and moves. */
+.photo-grid[data-size="s"] .photo-actions { display: none; }
+/* ...and the cover badge moves to the bottom, where it cannot cover the drag handle of a narrow portrait photo. */
+.photo-grid[data-size="s"] .cover-badge { top: auto; bottom: 4px; left: 4px; right: auto; }
+
+.size-switch { white-space: nowrap; }
+.size-switch .link-btn { margin-left: 4px; }
+.size-switch .link-btn.active { color: var(--text); text-decoration: none; font-weight: 600; }
 
 .photo-cell.selected { outline-color: var(--text); }
 
@@ -635,7 +660,9 @@ select.field { appearance: auto; }
 	position: absolute;
 	inset: auto 0 0;
 	display: flex;
+	flex-wrap: wrap;
 	justify-content: space-between;
+	gap: 4px;
 	padding: 6px;
 	background: linear-gradient(transparent, rgba(0, 0, 0, .7));
 }

@@ -83,6 +83,8 @@ easy downloads, and private album links you can share with anyone.
 - One admin account, one password (a Cloudflare secret). No sign-ups, no user management.
 - Albums with title and date, shown on the **home page**, **hidden**, or inside a **private folder**.
 - **Drag to reorder** albums and photos (mouse or touch), and **Sort by date taken** (read from EXIF at upload).
+- The album editor shows photos in **justified rows** at their real shape, so portrait and landscape are easy to
+  mix, with a landscape / portrait count and an **S / M / L** row size.
 - Drag-and-drop upload of many photos at once, **3 at a time**, kept in the order chosen. The browser makes the
   display (2400 px) and thumbnail (900 px) copies, the original is kept for download.
 - **No duplicates:** the same file is never added twice to one album (SHA-256 fingerprint checked in the browser

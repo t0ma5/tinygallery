@@ -46,9 +46,9 @@ function makeSortable(container, onDrop) {
 		const over = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-id]');
 		if (!over || over === drag.item || over.parentElement !== container) return;
 		const r = over.getBoundingClientRect();
-		const after = getComputedStyle(container).display === 'grid'
-			? e.clientX > r.left + r.width / 2
-			: e.clientY > r.top + r.height / 2;
+		const style = getComputedStyle(container);
+		const sideBySide = style.display === 'grid' || (style.display === 'flex' && style.flexDirection.startsWith('row'));
+		const after = sideBySide ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2;
 		container.insertBefore(drag.item, after ? over.nextSibling : over);
 	});
 	const end = () => {
@@ -983,7 +983,9 @@ async function renderAlbum(id) {
 			</label>
 			<p class="admin-hint">Cover, order and deletions save at once. Drag ⠿ to reorder. The same photo is never added twice.
 				<button type="button" class="link-btn" id="sort-taken">Sort by date taken</button> ·
-				<button type="button" class="link-btn" id="select-mode">Select photos</button></p>
+				<button type="button" class="link-btn" id="select-mode">Select photos</button> ·
+				<span class="size-switch" id="size-switch">Size
+					${['s', 'm', 'l'].map(z => `<button type="button" class="link-btn" data-size="${z}">${z.toUpperCase()}</button>`).join('')}</span></p>
 			<div class="select-bar" id="select-bar" hidden>
 				<span id="select-count">Tap photos to select</span>
 				<button type="button" class="link-btn" id="select-all">Select all</button>
@@ -1013,7 +1015,7 @@ async function renderAlbum(id) {
 	let coverId = a.cover_photo_id || photos[0]?.id;
 
 	const cell = p => `
-		<div class="photo-cell${p.id === coverId ? ' selected' : ''}" data-id="${p.id}">
+		<div class="photo-cell${p.id === coverId ? ' selected' : ''}" data-id="${p.id}" style="--r:${ratio(p)}">
 			<img src="${img(p.key, 't')}" alt="" loading="lazy">
 			${gripHtml}
 			<span class="cover-badge">✓ Cover</span>
@@ -1037,7 +1039,27 @@ async function renderAlbum(id) {
 		bindCoverPickers(setCover);
 	};
 	drawCoverRow();
-	const updateCount = () => { document.getElementById('count').textContent = plural(grid.children.length, 'photo'); };
+	// Photo count with how many are landscape and portrait, to help mix them when ordering.
+	const updateCount = () => {
+		const list = inOrder();
+		const wide = list.filter(p => p.w > p.h).length;
+		const tall = list.filter(p => p.h > p.w).length;
+		document.getElementById('count').textContent =
+			[plural(list.length, 'photo'), wide && `${wide} landscape`, tall && `${tall} portrait`].filter(Boolean).join(' · ');
+	};
+	updateCount();
+
+	// Row height: small to see many photos at once, large to check them. Remembered in this browser.
+	const sizes = document.getElementById('size-switch');
+	const setSize = z => {
+		grid.dataset.size = z;
+		sizes.querySelectorAll('[data-size]').forEach(b => b.classList.toggle('active', b.dataset.size === z));
+		try { localStorage.setItem('photoSize', z); } catch {}
+	};
+	let savedSize = 'm';
+	try { savedSize = localStorage.getItem('photoSize') || 'm'; } catch {}
+	setSize(['s', 'm', 'l'].includes(savedSize) ? savedSize : 'm');
+	sizes.onclick = e => { const b = e.target.closest('[data-size]'); if (b) setSize(b.dataset.size); };
 
 	const saveOrder = ids => api(`albums/${id}/order`, { method: 'PUT', body: { ids } });
 	makeSortable(grid, ids => run(async () => {
@@ -1123,7 +1145,7 @@ async function renderAlbum(id) {
 			c.classList.toggle('picked');
 			return showPicked();
 		}
-		if (e.target.closest('[data-open]')) {
+		if (e.target.closest('[data-open]') || (e.target.tagName === 'IMG' && !e.target.closest('.photo-actions'))) {
 			const list = inOrder();
 			previewPhotos(list, list.findIndex(p => p.id === photoId));
 		}
@@ -1245,6 +1267,9 @@ async function renderAlbum(id) {
 
 // Photo formats the server accepts (it refuses SVG and other non-photo images).
 const PHOTO_TYPES = /^image\/(jpeg|png|webp|avif|gif|heic|heif)$/;
+
+// Width / height of a photo, kept between 0.25 and 4 so panoramas and odd files stay usable as tiles.
+const ratio = p => (p.w > 0 && p.h > 0 ? Math.min(4, Math.max(0.25, p.w / p.h)) : 1).toFixed(3);
 
 // Uploads in progress, so closing or reloading the tab asks first.
 let uploading = 0;
