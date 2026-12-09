@@ -317,14 +317,26 @@ shared `pages.dev` link. With your own domain, a move is:
    Keys stay the same, so the database needs no changes.
 3. Pause uploads, copy the database (`wrangler d1 export ... --remote --output gallery.sql`, then
    `wrangler d1 execute ... --remote --file gallery.sql` in the new account), copy the latest photos again.
-4. Test on the new `pages.dev` address, then move the custom domain.
+4. With an [image domain](#image-domain): set `IMG_URL = ""` in the new account's `wrangler.toml` while you
+   test, so the test shows the new bucket's photos and not the old one's.
+5. Test on the new `pages.dev` address, then move the custom domain. Move the image domain only once the photo
+   copy is complete, then set `IMG_URL` again and deploy.
 
 Download names come from the database, so they survive copies that drop R2 metadata.
 
 Once the custom domain works, send the old address there too: **Bulk Redirects** (account level) from
-`<name>.pages.dev` to `https://gallery.example.com`, with "Preserve path suffix" and "Preserve query string" on,
-so links already shared keep working. Log in to the admin again on the new address (the login cookie belongs to
-the address it was made on).
+`<name>.pages.dev` to `https://gallery.example.com`, with "Subpath matching", "Preserve path suffix" and
+"Preserve query string" on, so links already shared keep working. Leave "Include subdomains" off, so each
+deployment's own preview address still opens. Browsers keep logins and choices per address, so after the move:
+
+- log in to the admin again;
+- visitors enter a folder's password again;
+- a visitor's earlier favourites no longer show as theirs (they stay in the database, and the admin still sees them).
+
+**Rate limiting** (Security rules → Rate limiting rules, one rule on the free plan) adds a layer in front of the
+app's own login limit and stops a flood before it uses Function requests:
+`(http.request.uri.path eq "/api/admin/login" or ends_with(http.request.uri.path, "/unlock"))`, 5 requests per
+10 seconds per IP, block for 10 seconds. It covers your own domain only, not `pages.dev`.
 
 ### Image domain
 
@@ -338,13 +350,17 @@ domain (`img.example.com` next to `gallery.example.com`) keeps all rules in one 
 1. **R2 → your bucket → Settings → Custom Domains → Add**: `img.example.com`. In the same place, keep the
    `r2.dev` public URL **disabled** (it would bypass the rules below).
 2. **Security rules → Custom rules** on the domain, action **Block**. A public bucket serves every file of a
-   photo, also the original, so this keeps originals behind the download switch:
+   photo, also the original, so this keeps originals behind the download switch. It also blocks query strings
+   (the site never adds one), so `?random` cannot skip the cache and read R2 again:
    ```
-   (http.host eq "img.example.com" and not ends_with(http.request.uri.path, "/t") and not ends_with(http.request.uri.path, "/d"))
+   (http.host eq "img.example.com" and ((not ends_with(http.request.uri.path, "/t") and not ends_with(http.request.uri.path, "/d")) or http.request.uri.query ne ""))
    ```
-3. **Caching → Cache Rules**, for `http.host eq "img.example.com"`: **Eligible for cache**, Edge TTL 1 year
-   and Browser TTL 1 year. The files have no extension, so Cloudflare would not cache them by default; they never
-   change under a key.
+3. **Caching → Cache Rules**, for `http.host eq "img.example.com"`: **Eligible for cache**; Edge TTL "Ignore
+   cache-control header and use this TTL", 1 year; under Status code TTL, "Greater than or equal" 400, 1 minute;
+   Browser TTL "Respect origin TTL". The files have no extension, so Cloudflare would not cache them by default;
+   they never change under a key, and new uploads tell browsers to keep them for a year. The short error TTL
+   matters: without it, a photo that is briefly missing (a bucket move or restore still copying) stays broken in
+   the cache for a year.
 4. **Rules → Transform Rules → Response Header**, for the same host: set `X-Content-Type-Options: nosniff` and
    `Content-Security-Policy: default-src 'none'; sandbox`, as `/img` does.
 5. Set `IMG_URL = "https://img.example.com"` in `wrangler.toml` and deploy. Check that a photo's address in the
