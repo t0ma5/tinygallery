@@ -164,7 +164,8 @@ function bindSearch(name) {
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const img = (key, size) => `/img/${key}/${size}`;
+// Same as on the public pages: the bucket's own domain when IMG_URL is set, originals always through /img.
+const img = (key, size) => (S?.img && size !== 'o' ? `${S.img}/${key}/${size}` : `/img/${key}/${size}`);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 class LoginNeeded extends Error {}

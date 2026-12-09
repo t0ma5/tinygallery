@@ -51,7 +51,10 @@ async function shareLink(title, url) {
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const img = (key, size) => `/img/${key}/${size}`;
+// Thumbs and display copies come from the bucket's own domain when IMG_URL is set (no Function runs).
+// Originals always go through /img, which checks the download switch.
+let imgBase = '';
+const img = (key, size) => (imgBase && size !== 'o' ? `${imgBase}/${key}/${size}` : `/img/${key}/${size}`);
 const app = document.getElementById('app');
 let photographer = '';
 let repo = ''; // REPO_URL in wrangler.toml; empty hides the footer icon
@@ -88,6 +91,7 @@ async function load(url) {
 	const data = await res.json();
 	if (data.photographer) photographer = data.photographer;
 	if (data.repo) repo = data.repo;
+	if (data.img) imgBase = data.img;
 	return data;
 }
 

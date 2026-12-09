@@ -7,8 +7,8 @@ No framework, no build step, nothing to install: about 4,700 lines of plain Java
 Minimal dark design: full-screen covers, a masonry grid, a clean photo viewer,
 easy downloads, and private album links you can share with anyone.
 
-**Live demo:** <https://tinygallery.pages.dev/>
-**Private folder (demo):** <https://tinygallery.pages.dev/f/RtcvX8TEzivg>
+**Live demo:** <https://gallery.boxtaiwan.com/>
+**Private folder (demo):** <https://gallery.boxtaiwan.com/f/RtcvX8TEzivg>
 
 ![Home page with full-screen cover](docs/screenshots/home.jpg)
 
@@ -47,7 +47,7 @@ easy downloads, and private album links you can share with anyone.
 - [Deploy your own](#deploy-your-own)
 - [Local development](#local-development)
 - [Costs and limits](#costs-and-limits)
-- [Custom domain and moving accounts](#custom-domain-and-moving-accounts)
+- [Custom domain and moving accounts](#custom-domain-and-moving-accounts) · [Image domain](#image-domain)
 - [Security and privacy](#security-and-privacy)
 - [Known limitations](#known-limitations)
 - [Project structure](#project-structure)
@@ -119,6 +119,7 @@ flowchart LR
   V[Visitor browser] -->|static files| S[Pages static assets<br>public/]
   V -->|/ , /f/*, /a/*| P[Page functions<br>add link-preview tags]
   V -->|/api/*| A[API function]
+  V -->|key/t, key/d| G[Image domain<br>optional, IMG_URL] --> R
   V -->|/img/key/size| I[Image function]
   AD[Admin browser<br>resizes photos] -->|/api/admin/*| A
   A --> D[(D1<br>albums, folders,<br>photos, settings)]
@@ -133,7 +134,8 @@ flowchart LR
 |---|---|
 | `public/` | Static site served by Cloudflare Pages: one HTML shell for all public pages (`index.html`), the admin (`admin.html`), `app.js`, `admin.js`, `style.css`, fonts. Pages renders it in the browser. |
 | `functions/api/[[path]].js` | JSON API. Public: `/api/home`, `/api/f/<token>`, `/api/album/<slug>`. Admin: everything under `/api/admin/*`. |
-| `functions/img/[[path]].js` | Serves photos from R2 at `/img/<key>/<t\|d\|o>` (thumb, display, original), with year-long immutable caching and an edge cache. `?dl` forces a download with the original file name. |
+| `functions/img/[[path]].js` | Serves photos from R2 at `/img/<key>/<t\|d\|o>` (thumb, display, original), with year-long immutable caching and an edge cache. `?dl` forces a download with the original file name. With an [image domain](#image-domain) set, only originals and downloads come through here. |
+| `public/_routes.json` | Runs Functions only on `/`, `/a/*`, `/api/*`, `/f/*` and `/img/*`; everything else is a static file, and unknown addresses get `404.html`. |
 | `functions/index.js`, `functions/f`, `functions/a` | Return the same HTML shell with Open Graph tags filled in on the server, because chat apps do not run JavaScript. |
 | `lib/` | Shared code: page data and access rules (`data.js`), link previews (`og.js`), sessions and helpers (`util.js`). |
 | **D1** (SQLite) | `albums`, `folders`, `photos`, `favorites`, `settings`, `login_attempts`. See [`schema.sql`](schema.sql); upgrades in [`migrations/`](migrations). |
@@ -174,8 +176,10 @@ A 22 MB original uploads in a few seconds this way.
 - **Hidden** albums are visible to the admin only.
 - Deleting a folder makes its albums **hidden**, never public, so nothing private leaks onto the home page.
 - The admin can preview any album.
-- Photos and albums in the **trash** are gone from every page; their originals are not served (thumbnails stay
-  reachable only to someone who already has their random address) until restored or removed for good.
+- Photos and albums in the **trash** are gone from every page; their originals are not served (thumbnails and
+  display copies stay reachable only to someone who already has their random address) until restored or removed
+  for good. With an [image domain](#image-domain), a removed photo's thumbnail and display copy can stay in
+  Cloudflare's cache for up to a year, still only for someone who has the address.
 
 ---
 
@@ -212,6 +216,7 @@ so the script does that job.)
    ```
 2. **Edit `wrangler.toml`**: set `name` (your Pages project, it becomes `<name>.pages.dev`),
    `database_id` (printed by the previous step), `bucket_name`, and the default site name in `PHOTOGRAPHER`.
+   Set `IMG_URL = ""` for now (it points at the demo's image domain); see [Image domain](#image-domain) to add yours later.
 3. **Create the tables.**
    ```bash
    npx wrangler d1 execute tinygallery --remote --file schema.sql
@@ -257,6 +262,7 @@ Apply them in order, each once. Back up first: `npx wrangler d1 export <database
 
 ```bash
 echo "ADMIN_PASSWORD=pick-a-local-test-password" > .dev.vars
+echo "IMG_URL=" >> .dev.vars   # local images come from the local bucket, not your live image domain
 npx wrangler d1 execute tinygallery --local --file schema.sql
 npx wrangler pages dev public
 ```
@@ -283,13 +289,16 @@ against anything but `127.0.0.1` or `localhost` and removes only what it created
 Originals take most of the space: a 24 MP JPEG is about 8 to 12 MB, so roughly 1,000 photos fit in 10 GB.
 The edge cache keeps repeat views from reading R2 again.
 
-**Pages Functions** (free plan): **100,000 requests a day** and 10 ms CPU per request. Every photo shown is one
-function request (thumbnails, full photos, downloads), so the free plan handles roughly 1,100 visitors a day who
-each scroll through an album and open ten photos (about 90 requests each). Returning visitors cost little: photos
-stay in the browser cache for a year. Over the limit, every page and photo fails until 00:00 UTC (nothing is
-billed). The limit is per Cloudflare account, shared by all sites on it. Workers Paid ($5/month) gives 10 million
-requests a month with no daily cutoff. For very busy sites, serving photos straight from R2 on a custom domain
-avoids function requests for images.
+**Pages Functions** (free plan): **100,000 requests a day** and 10 ms CPU per request. The limit is per Cloudflare
+account, shared by all sites on it. Over it, every page and photo fails until 00:00 UTC (nothing is billed).
+Workers Paid ($5/month) gives 10 million requests a month with no daily cutoff.
+
+- **Without an image domain** every photo shown is one function request, so the free plan handles roughly 1,100
+  visitors a day who each scroll through an album and open ten photos (about 90 requests each).
+- **With an [image domain](#image-domain)** thumbnails and display copies cost no function requests: the same visit
+  is about 2 to 3 requests (the page and its data), plus one per original opened at full size or downloaded.
+
+Returning visitors cost little either way: photos stay in the browser cache for a year.
 
 **D1** free limits: 5 GB, 5 million rows read and 100,000 rows written a day. Photo counts are stored on each
 album, so a page reads about one row per album plus the photos of the album shown; each album or folder view
@@ -312,6 +321,38 @@ shared `pages.dev` link. With your own domain, a move is:
 
 Download names come from the database, so they survive copies that drop R2 metadata.
 
+Once the custom domain works, send the old address there too: **Bulk Redirects** (account level) from
+`<name>.pages.dev` to `https://gallery.example.com`, with "Preserve path suffix" and "Preserve query string" on,
+so links already shared keep working. Log in to the admin again on the new address (the login cookie belongs to
+the address it was made on).
+
+### Image domain
+
+Recommended once the site has visitors. Thumbnails and display copies then load straight from the R2 bucket on
+its own subdomain, cached by Cloudflare, and **run no Function at all** (see [Costs and limits](#costs-and-limits)).
+Originals and downloads still go through `/img`, which checks the download switch and counts downloads.
+
+The subdomain must be on a domain in the same Cloudflare account as the bucket. Using a subdomain of the site's
+domain (`img.example.com` next to `gallery.example.com`) keeps all rules in one place.
+
+1. **R2 → your bucket → Settings → Custom Domains → Add**: `img.example.com`. In the same place, keep the
+   `r2.dev` public URL **disabled** (it would bypass the rules below).
+2. **Security rules → Custom rules** on the domain, action **Block**. A public bucket serves every file of a
+   photo, also the original, so this keeps originals behind the download switch:
+   ```
+   (http.host eq "img.example.com" and not ends_with(http.request.uri.path, "/t") and not ends_with(http.request.uri.path, "/d"))
+   ```
+3. **Caching → Cache Rules**, for `http.host eq "img.example.com"`: **Eligible for cache**, Edge TTL 1 year
+   and Browser TTL 1 year. The files have no extension, so Cloudflare would not cache them by default; they never
+   change under a key.
+4. **Rules → Transform Rules → Response Header**, for the same host: set `X-Content-Type-Options: nosniff` and
+   `Content-Security-Policy: default-src 'none'; sandbox`, as `/img` does.
+5. Set `IMG_URL = "https://img.example.com"` in `wrangler.toml` and deploy. Check that a photo's address in the
+   page starts with your image domain and that `https://img.example.com/<key>/o` answers 403.
+
+Trade-off: the image domain's cache keeps a removed photo's thumbnail and display copy for up to a year. Only
+someone who already has its random 20-character address can load it.
+
 ---
 
 ## Security and privacy
@@ -319,7 +360,7 @@ Download names come from the database, so they survive copies that drop R2 metad
 - **Admin login:** password compared via SHA-256 hashes in constant time; session is an HMAC-signed,
   `HttpOnly`, `Secure`, `SameSite=Strict` cookie valid for 30 days. The signing key is derived from the password,
   so **changing the password logs out every session**; **Log out on all devices** in the admin does the same without
-  a new password (use it after losing a logged-in phone or laptop). 10 failed logins per IP lock that IP out for 15 minutes.
+  a new password (use it after losing a logged-in phone or laptop). 5 failed logins per IP lock that IP out for 15 minutes.
 - **CSRF:** admin writes require a custom `x-admin` header that cross-site forms cannot send, on top of `SameSite`.
 - **Private folders** are link-only unless you set a password: anyone who has the link can open it and forward it.
   Tokens are 12 random base62 characters (about 71 bits). Use **New link** to revoke, or an expiry date.
@@ -331,8 +372,9 @@ Download names come from the database, so they survive copies that drop R2 metad
   save the 2400 px display copy from the page. It is a courtesy, not copy protection.
 - **Favourites** use a random id stored in the visitor's browser; there are no visitor accounts. A folder takes at most
   20,000 favourites in total and 1,000 per visitor, so a script with the link cannot fill the database.
-- **Headers:** every page sends a Content-Security-Policy (scripts, styles, images and fonts from the site only) and
-  refuses to be shown in frames on other sites (clickjacking).
+- **Headers:** every page sends a Content-Security-Policy (scripts, styles and fonts from the site only; images
+  also over HTTPS from other addresses, for the image domain) and refuses to be shown in frames on other sites
+  (clickjacking).
 - **Photo files** live under 20-character random keys, so they cannot be enumerated.
 - **EXIF:** with **Remove GPS location** on (the default), JPEG originals lose their location before upload;
   all other metadata stays. With it off, originals are stored exactly as uploaded. Display and thumbnail
@@ -357,7 +399,7 @@ Download names come from the database, so they survive copies that drop R2 metad
 
 ```
 tinygallery/
-├── wrangler.toml          Pages config: project name, D1 and R2 bindings, site name, footer link
+├── wrangler.toml          Pages config: project name, D1 and R2 bindings, site name, footer link, image domain
 ├── schema.sql             D1 tables for a new install
 ├── migrations/            schema upgrades for existing installs
 ├── package.json           npm run dev / npm test / npm run setup
@@ -380,7 +422,7 @@ tinygallery/
     ├── style.css
     ├── fonts/                 Montserrat (SIL OFL)
     ├── vendor/                qrcode-generator (QR codes), client-zip (ZIP files), both MIT
-    ├── _headers, robots.txt
+    ├── _headers, _routes.json, robots.txt, 404.html
     └── favicon.ico            replace with your own icon
 ```
 

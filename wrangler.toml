@@ -1,5 +1,5 @@
-# Cloudflare Pages config. For your own copy, change name, database_id and bucket_name
-# (see README.md, "Deploy your own").
+# Cloudflare Pages config. For your own copy, change name, database_id and bucket_name, and set IMG_URL
+# to your own image domain or "" (see README.md, "Deploy your own").
 name = "tinygallery"
 pages_build_output_dir = "./public"
 compatibility_date = "2026-10-01"
@@ -9,6 +9,9 @@ compatibility_date = "2026-10-01"
 PHOTOGRAPHER = "Tiny Gallery"
 # Source code link in the footer; remove the line to hide the icon.
 REPO_URL = "https://github.com/t0ma5/tinygallery"
+# The R2 bucket's own domain, so thumbnails and display copies load without running a Function.
+# "" serves every image through /img. See README.md, "Image domain".
+IMG_URL = "https://img.boxtaiwan.com"
 
 [[d1_databases]]
 binding = "DB"

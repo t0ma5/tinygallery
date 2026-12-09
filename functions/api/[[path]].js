@@ -4,7 +4,7 @@ import {
 	hashFolderPassword, folderPasswordMatches, folderCookie, tooManyAttempts, recordFailedAttempt,
 } from '../../lib/util.js';
 
-import { homeData, homeCoverPhotos, folderData, albumData, openFolder, siteName, ALBUM_SQL, ALBUM_ORDER } from '../../lib/data.js';
+import { homeData, homeCoverPhotos, folderData, albumData, openFolder, siteName, imgBase, ALBUM_SQL, ALBUM_ORDER } from '../../lib/data.js';
 import { TRASH_DAYS, trashPhotoStatements, trashAlbumStatements, runBatches, selectIn, restore, purge, trashKeys, filesOf } from '../../lib/trash.js';
 
 const MB = 1024 * 1024;
@@ -264,6 +264,7 @@ async function state(env) {
 	const setting = k => settings.results.find(r => r.key === k)?.value;
 	return json({
 		photographer: await siteName(env),
+		img: imgBase(env),
 		storage: setting('storage') ? JSON.parse(setting('storage')) : null,
 		photoCount: photoCount.n,
 		// Chosen home covers that are still in public albums, with keys so the picker can always show them.
@@ -474,7 +475,8 @@ async function putFile(request, env, key, size) {
 	if (!(length > 0)) return fail('Missing file size', 411);
 	if (length > MAX_SIZE[size]) return fail('File too large', 413);
 
-	const options = { httpMetadata: { contentType: type } };
+	// Files never change under a key, so browsers and the image domain's cache may keep them for a year.
+	const options = { httpMetadata: { contentType: type, cacheControl: 'public, max-age=31536000, immutable' } };
 	if (size === 'o') {
 		const name = decodeURIComponent(request.headers.get('x-name') || '').slice(0, 200) || 'photo.jpg';
 		options.customMetadata = { name };
