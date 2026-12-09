@@ -1312,9 +1312,10 @@ async function renderAlbum(id) {
 }
 
 // Uploaded photos are added to the album this many at a time (the server's limit, see SAVE_BATCH there),
-// at the latest this long after the first one in a save finished uploading.
+// at the latest this long after the first one in a save finished uploading. Long enough that saves fill up on a
+// real connection (a 4 s wait gave saves of 3 photos on the live site); the progress line counts every photo meanwhile.
 const SAVE_BATCH = 15;
-const SAVE_WAIT = 4000;
+const SAVE_WAIT = 30000;
 
 // Photo formats the server accepts (it refuses SVG and other non-photo images).
 const PHOTO_TYPES = /^image\/(jpeg|png|webp|avif|gif|heic|heif)$/;

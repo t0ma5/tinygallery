@@ -164,8 +164,8 @@ anything is uploaded. Photos upload 3 at a time, in two steps:
    server never overwrites the files of a key that is already in use.
 2. `POST /api/admin/albums/<id>/photos` with up to **15** uploaded photos checks each one's three files and adds
    them to the album in one database write, in order. A photo whose file another tab or device added meanwhile
-   is reported as a duplicate and its uploaded files are removed. A save is sent when 15 photos are ready, 4 seconds
-   after the first one waiting, and at the end.
+   is reported as a duplicate and its uploaded files are removed. A save is sent when 15 photos are ready, 30
+   seconds after the first one waiting, and at the end, so new photos appear in the grid in groups.
 
 That is about **3.1 function requests per photo** (3 file uploads and a fifteenth of a save), down from 5 when
 each photo had its own key request and save. 15 is the most one save can take on the free plan: a request may
