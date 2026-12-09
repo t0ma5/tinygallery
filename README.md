@@ -7,8 +7,8 @@ No framework, no build step, nothing to install: about 4,700 lines of plain Java
 Minimal dark design: full-screen covers, a masonry grid, a clean photo viewer,
 easy downloads, and private album links you can share with anyone.
 
-**Live demo:** <https://gallery.boxtaiwan.com/>
-**Private folder (demo):** <https://gallery.boxtaiwan.com/f/RtcvX8TEzivg>
+- **Live demo:** <https://tinygallery.pages.dev/>
+- **Private folder (demo):** <https://tinygallery.pages.dev/f/RtcvX8TEzivg>
 
 ![Home page with full-screen cover](docs/screenshots/home.jpg)
 
@@ -156,14 +156,20 @@ flowchart LR
 
 Resizing happens **in the admin's browser** (canvas, EXIF orientation applied), so the server never decodes
 images and stays far below the 10 ms CPU limit of the free plan. The browser also adds the optional watermark to
-the display copy and works out a SHA-256 fingerprint of the file. Photos upload 3 at a time, each in three steps:
+the display copy and works out a SHA-256 fingerprint of the file. A file already in the album is skipped before
+anything is uploaded. Photos upload 3 at a time, in two steps:
 
-1. `POST /api/admin/albums/<id>/photos` with the fingerprint returns a new random key, or `409` when the same file
-   is already in the album (it is skipped).
-2. `PUT /api/admin/upload/<key>/<t|d|o>` streams each file straight into R2 (the function never reads the bytes).
-3. `POST /api/admin/albums/<id>/photos/<key>` checks all three files exist and adds the photo to the album.
+1. The browser makes a random 20-character key (secure random, like the server's tokens) and sends each file with
+   `PUT /api/admin/upload/<key>/<t|d|o>`, streamed straight into R2 (the function never reads the bytes). The
+   server never overwrites the files of a key that is already in use.
+2. `POST /api/admin/albums/<id>/photos` with up to **15** uploaded photos checks each one's three files and adds
+   them to the album in one database write, in order. A photo whose file another tab or device added meanwhile
+   is reported as a duplicate and its uploaded files are removed. A save is sent when 15 photos are ready, 4 seconds
+   after the first one waiting, and at the end.
 
-A 22 MB original uploads in a few seconds this way.
+That is about **3.1 function requests per photo** (3 file uploads and a fifteenth of a save), down from 5 when
+each photo had its own key request and save. 15 is the most one save can take on the free plan: a request may
+make 50 calls to R2 and D1, and a save checks 3 files per photo. A 22 MB original uploads in a few seconds.
 
 ### Access rules
 
@@ -298,7 +304,8 @@ Workers Paid ($5/month) gives 10 million requests a month with no daily cutoff.
 - **With an [image domain](#image-domain)** thumbnails and display copies cost no function requests: the same visit
   is about 2 to 3 requests (the page and its data), plus one per original opened at full size or downloaded.
 
-Returning visitors cost little either way: photos stay in the browser cache for a year.
+Returning visitors cost little either way: photos stay in the browser cache for a year. **Uploads** cost about 3.1
+requests per photo (see [Uploads](#uploads)): 1,000 photos in a day use about 3% of the daily limit.
 
 **D1** free limits: 5 GB, 5 million rows read and 100,000 rows written a day. Photo counts are stored on each
 album, so a page reads about one row per album plus the photos of the album shown; each album or folder view

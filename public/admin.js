@@ -1196,6 +1196,8 @@ async function renderAlbum(id) {
 	// Uploads run 3 at a time and keep going if the admin opens another page of the admin; only this page's grid
 	// is updated, and only while it is still on screen. Photos end up in the order the files were chosen.
 	// The same file twice (already in the album, or chosen twice) is skipped.
+	// Uploaded photos are added to the album in saves of up to SAVE_BATCH, one request each: when a save is full,
+	// SAVE_WAIT after the first photo waits (so photos keep appearing on slow connections), and at the end.
 	const PARALLEL = 3;
 	let busy = false;
 	async function upload(files) {
@@ -1215,34 +1217,77 @@ async function renderAlbum(id) {
 		const seen = new Set(photos.map(p => p.hash).filter(Boolean));
 		let skipped = 0;
 		let next = 0;
+		let processed = 0; // files uploaded, skipped or failed
 		let stopped = false;
 		const status = () => {
-			const done = finishOrder.length + failed.length + skipped;
-			progress.textContent = `Uploading ${Math.min(done + 1, files.length)} / ${files.length}` + (skipped ? ` · ${skipped} already in the album` : '');
+			progress.textContent = `Uploading ${Math.min(processed + 1, files.length)} / ${files.length}` + (skipped ? ` · ${skipped} already in the album` : '');
 		};
+
+		// Uploaded, not yet saved: { i (file position), item (key, size, date, fingerprint) }.
+		const pending = [];
+		let saving = Promise.resolve();
+		let timer = null;
+		const save = async batch => {
+			let res;
+			for (let attempt = 0; !res; attempt++) {
+				try {
+					res = await api(`albums/${id}/photos`, { method: 'POST', body: { photos: batch.map(b => b.item) } });
+				} catch (e) {
+					if (e instanceof LoginNeeded) { stopped = true; return; }
+					// One retry for a dropped connection; the server answers a repeated save with the photos it already added.
+					if (attempt === 0 && !e.status) continue;
+					batch.forEach(b => failed.push(`${files[b.i].name} (${e.message})`));
+					return;
+				}
+			}
+			res.photos.forEach((p, n) => {
+				const { i } = batch[n];
+				if (p.duplicate) { skipped++; return; }
+				if (p.error) { failed.push(`${files[i].name} (${p.error})`); return; }
+				added[i] = p;
+				finishOrder.push(p.id);
+				photos.push(p);
+				if (!coverId) coverId = p.id;
+				if (here()) {
+					grid.insertAdjacentHTML('beforeend', cell(p));
+					updateCount();
+				}
+			});
+			status();
+		};
+		// Saves run one after another, so photos are added in the order they were saved.
+		const flush = () => {
+			clearTimeout(timer);
+			timer = null;
+			if (!pending.length) return;
+			const batch = pending.splice(0, SAVE_BATCH);
+			saving = saving.then(() => save(batch));
+			if (pending.length) timer = setTimeout(flush, SAVE_WAIT);
+		};
+
 		const worker = async () => {
 			while (!stopped && next < files.length) {
 				const i = next++;
 				status();
 				try {
-					const p = await uploadOne(id, files[i], seen, photos);
-					if (!p) { skipped++; continue; }
-					added[i] = p;
-					finishOrder.push(p.id);
-					photos.push(p);
-					if (!coverId) coverId = p.id;
-					if (here()) {
-						grid.insertAdjacentHTML('beforeend', cell(p));
-						updateCount();
-					}
+					const item = await uploadOne(files[i], seen, photos);
+					if (!item) { skipped++; continue; }
+					pending.push({ i, item });
+					if (pending.length >= SAVE_BATCH) flush();
+					else if (!timer) timer = setTimeout(flush, SAVE_WAIT);
 				} catch (e) {
 					if (e instanceof LoginNeeded) { stopped = true; return; }
 					failed.push(`${files[i].name} (${e.message})`);
+				} finally {
+					processed++;
 				}
 			}
 		};
 		try {
 			await Promise.all(Array.from({ length: Math.min(PARALLEL, files.length) }, worker));
+			while (!stopped && pending.length) flush();
+			clearTimeout(timer);
+			await saving;
 			// Parallel uploads finish in any order: put them back in the order the files were chosen, after the
 			// photos as they are now (including any drag made meanwhile). The server writes only rows that moved.
 			const wanted = added.filter(Boolean).map(p => p.id);
@@ -1265,6 +1310,11 @@ async function renderAlbum(id) {
 		drawCoverRow();
 	}
 }
+
+// Uploaded photos are added to the album this many at a time (the server's limit, see SAVE_BATCH there),
+// at the latest this long after the first one in a save finished uploading.
+const SAVE_BATCH = 15;
+const SAVE_WAIT = 4000;
 
 // Photo formats the server accepts (it refuses SVG and other non-photo images).
 const PHOTO_TYPES = /^image\/(jpeg|png|webp|avif|gif|heic|heif)$/;
@@ -1340,9 +1390,23 @@ async function drawWatermark(canvas, text) {
 	g.fillText(text, canvas.width - size, canvas.height - size * 0.8);
 }
 
-// Uploads one photo; returns null when the same file is already in the album.
+// A new photo's random key, made here like the server makes tokens: 20 unbiased base62 characters from the
+// browser's secure random generator. The server refuses a key that is already in use.
+const B62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+function newKey() {
+	let out = '';
+	while (out.length < 20) {
+		for (const b of crypto.getRandomValues(new Uint8Array(20))) {
+			if (b < 248 && out.length < 20) out += B62[b % 62];
+		}
+	}
+	return out;
+}
+
+// Uploads one photo's three files; returns what the save step needs, or null when the same file is already in the
+// album. The photo is added to the album later, in a save of up to SAVE_BATCH photos.
 // seen: fingerprints in the album and earlier in this batch; photos: the album's photos (older ones have no fingerprint).
-async function uploadOne(albumId, file, seen, photos) {
+async function uploadOne(file, seen, photos) {
 	const buf = await file.arrayBuffer();
 	const hash = await sha256Hex(buf);
 	if (seen.has(hash)) return null;
@@ -1380,18 +1444,12 @@ async function uploadOne(albumId, file, seen, photos) {
 		}
 	}
 
-	// The server checks the fingerprint too (another tab or device may have added the photo meanwhile).
-	let key;
-	try {
-		({ key } = await api(`albums/${albumId}/photos`, { method: 'POST', body: { hash } }));
-	} catch (e) {
-		if (e.data?.duplicate) return null;
-		throw e;
-	}
+	// The save step checks the fingerprint again (another tab or device may have added the photo meanwhile).
+	const key = newKey();
 	await putFile(key, 't', thumb);
 	await putFile(key, 'd', display);
 	await putFile(key, 'o', original, file.name);
-	return api(`albums/${albumId}/photos/${key}`, { method: 'POST', body: { w, h, taken_at: taken, hash } });
+	return { key, w, h, taken_at: taken, hash };
 }
 
 /* Routing */

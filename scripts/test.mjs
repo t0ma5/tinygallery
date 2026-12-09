@@ -42,17 +42,24 @@ const admin = (path, opts) => req(`/api/admin/${path}`, opts);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // A "photo": any bytes pass, the server stores what the browser made. Each one gets its own fingerprint.
-async function addPhoto(albumId, name, hash) {
-	const start = await admin(`albums/${albumId}/photos`, { method: 'POST', body: { hash } });
-	if (start.status !== 200) return start;
-	const { key } = start.data;
+// The admin page makes the key itself, uploads the three files, then saves photos in batches.
+const newKey = () => Array.from({ length: 20 }, () => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)]).join('');
+async function uploadFiles(name) {
+	const key = newKey();
 	for (const size of ['t', 'd', 'o']) {
 		await admin(`upload/${key}/${size}`, {
 			method: 'PUT', raw: new Uint8Array(64).fill(size.charCodeAt(0)),
 			headers: { 'content-type': 'image/jpeg', ...(size === 'o' ? { 'x-name': encodeURIComponent(name) } : {}) },
 		});
 	}
-	return admin(`albums/${albumId}/photos/${key}`, { method: 'POST', body: { w: 1200, h: 800, hash } });
+	return key;
+}
+const save = (albumId, photos) => admin(`albums/${albumId}/photos`, { method: 'POST', body: { photos } });
+// One photo uploaded and saved; answers like a single save did: { status, data: the photo or its result }.
+async function addPhoto(albumId, name, hash) {
+	const key = await uploadFiles(name);
+	const r = await save(albumId, [{ key, w: 1200, h: 800, hash }]);
+	return { status: r.status, data: r.data?.photos?.[0] ?? r.data };
 }
 const hashOf = n => n.toString(16).padStart(64, '0');
 const stamp = Date.now().toString(36);
@@ -75,8 +82,24 @@ try {
 	const p2 = await addPhoto(pub.id, 'two.jpg', hashOf(2));
 	await addPhoto(hid.id, 'hidden.jpg', hashOf(3));
 	check('upload finishes', p1.status === 200 && p2.status === 200, `${p1.status}/${p2.status}`);
-	check('same file twice in an album is refused', (await admin(`albums/${pub.id}/photos`, { method: 'POST', body: { hash: hashOf(1) } })).data?.duplicate === true);
-	check('same file in another album is allowed', (await admin(`albums/${hid.id}/photos`, { method: 'POST', body: { hash: hashOf(1) } })).status === 200);
+	const dup = await addPhoto(pub.id, 'again.jpg', hashOf(1));
+	check('same file twice in an album is refused', dup.data?.duplicate === true);
+	check('refused duplicate files are removed', (await req(`/img/${dup.data.key}/t?fresh=${stamp}`, { jar: 'visitor' })).status === 404);
+	const other = await addPhoto(hid.id, 'again.jpg', hashOf(1));
+	check('same file in another album is allowed', other.status === 200 && other.data?.id > 0);
+
+	// Batched save: several photos in one request, in the order sent, and a repeated save answers the same photos.
+	const keys = [await uploadFiles('b1.jpg'), await uploadFiles('b2.jpg'), await uploadFiles('b3.jpg')];
+	const batch = keys.map((key, n) => ({ key, w: 1000, h: 1500, hash: hashOf(10 + n) }));
+	batch.push({ key: newKey(), w: 10, h: 10 }); // no files uploaded
+	const got = (await save(hid.id, batch)).data?.photos || [];
+	check('batch save adds photos in order', got.length === 4 && got.slice(0, 3).every((p, n) => p.key === keys[n] && p.id > 0)
+		&& got[0].id < got[1].id && got[1].id < got[2].id, JSON.stringify(got).slice(0, 200));
+	check('batch save reports a photo without files', Boolean(got[3]?.error) && !got[3]?.id);
+	const again = await save(hid.id, batch.slice(0, 3));
+	check('repeated batch save answers the same photos', again.data?.photos?.map(p => p.id).join() === got.slice(0, 3).map(p => p.id).join());
+	check('batch over 15 refused', (await save(hid.id, Array.from({ length: 16 }, () => ({ key: newKey(), w: 1, h: 1 })))).status === 400);
+	check('key of another album not taken', (await save(pub.id, [{ key: keys[0], w: 1, h: 1 }])).data?.photos?.[0]?.error === 'Key already used');
 	let st = (await admin('state')).data;
 	check('stored photo count', st.albums.find(a => a.id === pub.id)?.count === 2);
 	const home = (await req('/api/home', { jar: 'visitor' })).data;

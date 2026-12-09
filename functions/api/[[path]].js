@@ -213,8 +213,7 @@ async function admin(path, request, env, waitUntil) {
 		if (id && !sub && method === 'PATCH') return updateAlbum(request, env, id);
 		if (id && !sub && method === 'DELETE') return deleteAlbum(env, id);
 		if (id && sub === 'order' && method === 'PUT') return setOrder(request, env, 'photos', id);
-		if (id && sub === 'photos' && !extra && method === 'POST') return startUpload(request, env, id);
-		if (id && sub === 'photos' && extra && method === 'POST') return finishUpload(request, env, id, extra);
+		if (id && sub === 'photos' && !extra && method === 'POST') return savePhotos(request, env, id);
 	}
 	if (res === 'photos' && rawId === 'delete' && method === 'POST') return deletePhotos(request, env);
 	if (res === 'photos' && rawId === 'move' && method === 'POST') return movePhotos(request, env);
@@ -442,10 +441,15 @@ async function photoIds(request) {
 	return clean.length ? clean : null;
 }
 
-// Uploads go in three steps, so the function never reads the file bytes and stays far below the CPU limit:
-// 1. startUpload hands out a new key, 2. putFile streams each file (t, d, o) straight into R2,
-// 3. finishUpload checks the three files are there and adds the photo to the album.
-// The admin page makes the display and thumb JPEGs in the browser.
+// Uploads go in two steps, so the function never reads the file bytes and stays far below the CPU limit:
+// 1. putFile streams each file (t, d, o) straight into R2, under a random key the admin page makes itself,
+// 2. savePhotos checks the files of up to SAVE_BATCH photos are there and adds them to the album in one request.
+// The admin page makes the display and thumb JPEGs in the browser. Per photo that is 3 requests plus a share of
+// one save, instead of a request each to get a key and to save it.
+
+// The free plan allows 50 R2 and D1 calls per request. A save makes 3 R2 checks per photo plus 3 other calls
+// (one read batch, one write batch, one delete), so 15 photos (48 calls) is the most one save can take.
+const SAVE_BATCH = 15;
 
 const MAX_SIZE = { t: 4 * MB, d: 15 * MB, o: 80 * MB };
 
@@ -454,16 +458,6 @@ const PHOTO_TYPES = /^image\/(jpeg|png|webp|avif|gif|heic|heif)$/;
 
 // SHA-256 of the chosen file, in hex, made in the browser.
 const cleanHash = v => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : null);
-
-// POST { hash }: the same file already in this album is refused before anything is uploaded.
-async function startUpload(request, env, albumId) {
-	if (!(await env.DB.prepare('SELECT 1 FROM albums WHERE id = ?').bind(albumId).first())) return notFound();
-	const hash = cleanHash((await request.json().catch(() => ({}))).hash);
-	if (hash && (await env.DB.prepare('SELECT 1 FROM photos WHERE album_id = ? AND hash = ?').bind(albumId, hash).first())) {
-		return json({ duplicate: true }, 409);
-	}
-	return json({ key: randomToken(20) });
-}
 
 async function putFile(request, env, key, size) {
 	if (!/^[A-Za-z0-9]{20}$/.test(key || '') || !(size in MAX_SIZE)) return notFound();
@@ -485,28 +479,91 @@ async function putFile(request, env, key, size) {
 	return json({ ok: true });
 }
 
-async function finishUpload(request, env, albumId, key) {
-	if (!/^[A-Za-z0-9]{20}$/.test(key)) return notFound();
-	if (!(await env.DB.prepare('SELECT 1 FROM albums WHERE id = ?').bind(albumId).first())) return notFound();
-	const { w, h, taken_at, hash } = await request.json();
-	if (!(w > 0 && h > 0)) return fail('Missing size');
-	const heads = await Promise.all(filesOf(key).map(f => env.PHOTOS.head(f)));
-	if (heads.some(x => !x)) return fail('Upload incomplete, try again');
-
-	const name = heads[2].customMetadata?.name || 'photo.jpg';
-	const taken = typeof taken_at === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(taken_at) ? taken_at : null;
-	const digest = cleanHash(hash);
-	try {
-		const r = await env.DB.prepare(`INSERT INTO photos (album_id, key, name, w, h, taken_at, hash, sort)
-			VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM photos WHERE album_id = ?))`)
-			.bind(albumId, key, name, Math.round(w), Math.round(h), taken, digest, albumId).run();
-		return json({ id: r.meta.last_row_id, key, name, w, h, taken_at: taken, hash: digest });
-	} catch (e) {
-		if (!isUnique(e)) throw e;
-		// The same finish sent twice (a retried request): the photo is already there, so answer as the first one did.
-		const p = await env.DB.prepare('SELECT id, key, name, w, h, taken_at, hash FROM photos WHERE key = ? AND album_id = ?').bind(key, albumId).first();
-		return p ? json(p) : fail('Key already used', 409);
+// POST { photos: [{ key, w, h, taken_at, hash }, ...] }, at most SAVE_BATCH: checks each photo's three files and
+// adds the complete ones to the album, in the order sent. Answers one result per photo, in the same order: the new
+// photo, { key, duplicate: true } when the same file is already in the album (its uploaded files are removed), or
+// { key, error }. A save sent twice (a retried request) answers the photos the first one added.
+async function savePhotos(request, env, albumId) {
+	const list = (await request.json().catch(() => ({}))).photos;
+	if (!Array.isArray(list) || !list.length || list.length > SAVE_BATCH) {
+		return fail(`Send 1 to ${SAVE_BATCH} photos at a time (reload the admin page if this keeps happening)`);
 	}
+	const items = list.map(p => ({
+		key: typeof p?.key === 'string' && /^[A-Za-z0-9]{20}$/.test(p.key) ? p.key : null,
+		w: Math.round(Number(p?.w)),
+		h: Math.round(Number(p?.h)),
+		taken: typeof p?.taken_at === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(p.taken_at) ? p.taken_at : null,
+		hash: cleanHash(p?.hash),
+	}));
+	if (items.some(p => !p.key || !(p.w > 0 && p.h > 0))) return fail('Missing key or size');
+	const keys = items.map(p => p.key);
+	if (new Set(keys).size !== keys.length) return fail('The same key twice');
+
+	// One read: the album, and rows that already use these keys or have these fingerprints in this album.
+	const hashes = [...new Set(items.map(p => p.hash).filter(Boolean))];
+	const marks = a => a.map(() => '?').join(', ');
+	const [album, existing] = await env.DB.batch([
+		env.DB.prepare('SELECT 1 AS ok FROM albums WHERE id = ?').bind(albumId),
+		env.DB.prepare(`SELECT id, album_id, key, name, w, h, taken_at, hash FROM photos WHERE key IN (${marks(keys)})`
+			+ (hashes.length ? ` OR (album_id = ? AND hash IN (${marks(hashes)}))` : ''))
+			.bind(...keys, ...(hashes.length ? [albumId, ...hashes] : [])),
+	]);
+	if (!album.results.length) return notFound();
+	const sameAlbum = r => Number(r.album_id) === Number(albumId);
+	const byKey = new Map(existing.results.map(r => [r.key, r]));
+	const inAlbum = new Set(existing.results.filter(r => sameAlbum(r) && r.hash).map(r => r.hash));
+	const row = r => ({ id: r.id, key: r.key, name: r.name, w: r.w, h: r.h, taken_at: r.taken_at, hash: r.hash });
+
+	const results = new Array(items.length);
+	const remove = []; // uploaded files of photos that are not added
+	const toCheck = [];
+	items.forEach((p, i) => {
+		const saved = byKey.get(p.key);
+		if (saved) {
+			// Already saved by an earlier try of this request; a key of another album is never touched (its files are that photo's).
+			results[i] = sameAlbum(saved) ? row(saved) : { key: p.key, error: 'Key already used' };
+		} else if (p.hash && inAlbum.has(p.hash)) {
+			// Another tab or device added the same file meanwhile (the admin page skips the ones it knows about).
+			results[i] = { key: p.key, duplicate: true };
+			remove.push(...filesOf(p.key));
+		} else {
+			if (p.hash) inAlbum.add(p.hash); // the same file twice in one save: the first one counts
+			toCheck.push(i);
+		}
+	});
+
+	const heads = await Promise.all(toCheck.map(i => Promise.all(filesOf(items[i].key).map(f => env.PHOTOS.head(f)))));
+	const adds = [];
+	toCheck.forEach((i, n) => {
+		if (heads[n].some(x => !x)) {
+			results[i] = { key: items[i].key, error: 'Upload incomplete, try again' };
+			remove.push(...filesOf(items[i].key));
+		} else {
+			adds.push({ i, name: heads[n][2].customMetadata?.name || 'photo.jpg' });
+		}
+	});
+
+	if (adds.length) {
+		// One write batch, in order: each photo goes after the album's last one.
+		let done;
+		try {
+			done = await env.DB.batch(adds.map(({ i, name }) => {
+				const p = items[i];
+				return env.DB.prepare(`INSERT INTO photos (album_id, key, name, w, h, taken_at, hash, sort)
+					VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM photos WHERE album_id = ?))`)
+					.bind(albumId, p.key, name, p.w, p.h, p.taken, p.hash, albumId);
+			}));
+		} catch (e) {
+			if (!isUnique(e)) throw e;
+			return fail('These photos were saved by another request at the same time; reload the page', 409);
+		}
+		adds.forEach(({ i, name }, n) => {
+			const p = items[i];
+			results[i] = { id: done[n].meta.last_row_id, key: p.key, name, w: p.w, h: p.h, taken_at: p.taken, hash: p.hash };
+		});
+	}
+	if (remove.length) await env.PHOTOS.delete(remove);
+	return json({ photos: results });
 }
 
 async function createFolder(request, env) {
