@@ -47,6 +47,7 @@ const toml = readFileSync(join(root, 'wrangler.toml'), 'utf8')
 	.replace(/^PHOTOGRAPHER = ".*"$/m, `PHOTOGRAPHER = ${JSON.stringify(site)}`)
 	.replace(/^REPO_URL = ".*"$/m, repo ? `REPO_URL = ${JSON.stringify(repo)}` : '# REPO_URL = ""')
 	.replace(/^IMG_URL = ".*"$/m, 'IMG_URL = ""')
+	.replace(/^BILLING = .*$/m, "# BILLING = '' (see README, \"Storage billing\")")
 	.replace(/^database_name = ".*"$/m, `database_name = "${name}"`)
 	.replace(/^database_id = ".*"$/m, `database_id = "${id}"`)
 	.replace(/^bucket_name = ".*"$/m, `bucket_name = "${name}"`);

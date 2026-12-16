@@ -227,6 +227,7 @@ so the script does that job.)
 2. **Edit `wrangler.toml`**: set `name` (your Pages project, it becomes `<name>.pages.dev`),
    `database_id` (printed by the previous step), `bucket_name`, and the default site name in `PHOTOGRAPHER`.
    Set `IMG_URL = ""` for now (it points at the demo's image domain); see [Image domain](#image-domain) to add yours later.
+   Remove the `BILLING` line (the demo shows the Billing page) unless you [bill for storage](#storage-billing-optional).
 3. **Create the tables.**
    ```bash
    npx wrangler d1 execute tinygallery --remote --file schema.sql
