@@ -48,6 +48,7 @@ easy downloads, and private album links you can share with anyone.
 - [Local development](#local-development)
 - [Costs and limits](#costs-and-limits)
 - [Custom domain and moving accounts](#custom-domain-and-moving-accounts) · [Image domain](#image-domain)
+- [Storage billing (optional)](#storage-billing-optional)
 - [Security and privacy](#security-and-privacy)
 - [Known limitations](#known-limitations)
 - [Project structure](#project-structure)
@@ -106,8 +107,11 @@ easy downloads, and private album links you can share with anyone.
   cover: the chooser loads one album's photos at a time, only when opened, so the admin stays fast.
 - **Open** any photo in the album editor for a quick full-size preview (arrow keys to browse).
 - Search for albums and folders (ignores accents: "seinajoki" finds "Seinäjoki").
-- Site name setting, storage used (with on-demand recount) and photo count. A recount also removes files left by
-  uploads that never finished (closed tab, lost connection) once they are a day old.
+- Site name setting, storage used and photo count. Storage is recounted once a day when the admin page opens
+  (and on **Recount**); a recount also removes files left by uploads that never finished (closed tab, lost
+  connection) once they are a day old. Sizes are in decimal units like Cloudflare's dashboard (1 GB = 10⁹ bytes).
+- Optional **[monthly storage billing](#storage-billing-optional)**: a Billing page with each month's highest
+  storage and fee, for when you host galleries for someone else.
 - **Log out on all devices**, for a lost phone or laptop.
 
 ---
@@ -137,7 +141,7 @@ flowchart LR
 | `functions/img/[[path]].js` | Serves photos from R2 at `/img/<key>/<t\|d\|o>` (thumb, display, original), with year-long immutable caching and an edge cache. `?dl` forces a download with the original file name. With an [image domain](#image-domain) set, only originals and downloads come through here. |
 | `public/_routes.json` | Runs Functions only on `/`, `/a/*`, `/api/*`, `/f/*` and `/img/*`; everything else is a static file, and unknown addresses get `404.html`. |
 | `functions/index.js`, `functions/f`, `functions/a` | Return the same HTML shell with Open Graph tags filled in on the server, because chat apps do not run JavaScript. |
-| `lib/` | Shared code: page data and access rules (`data.js`), link previews (`og.js`), sessions and helpers (`util.js`). |
+| `lib/` | Shared code: page data and access rules (`data.js`), link previews (`og.js`), optional billing (`billing.js`), sessions and helpers (`util.js`). |
 | **D1** (SQLite) | `albums`, `folders`, `photos`, `favorites`, `settings`, `login_attempts`. See [`schema.sql`](schema.sql); upgrades in [`migrations/`](migrations). |
 | `scripts/setup.mjs` | One-command setup on your Cloudflare account. |
 | **R2** | Three files per photo under a random 20-character key: `<key>/o` original, `<key>/d` display JPEG, `<key>/t` thumbnail JPEG. |
@@ -249,7 +253,7 @@ If you changed the code, keep a source link instead (see [License](#license)).
 Pull the new code, apply any new file in `migrations/` once, then deploy:
 
 ```bash
-npx wrangler d1 execute <database> --remote --file migrations/0004_favorites_index.sql
+npx wrangler d1 execute <database> --remote --file migrations/0005_storage_days.sql
 npx wrangler pages deploy --project-name <name> --branch main
 ```
 
@@ -258,7 +262,9 @@ npx wrangler pages deploy --project-name <name> --branch main
 - `0003_counts_trash.sql` adds stored photo counts (so pages no longer read every photo row, which used up the
   free plan's daily database reads on big galleries), the trash, "last opened" for folders and duplicate detection.
 - `0004_favorites_index.sql` adds favourite indexes and a stored favourite count per folder (deleting photos and
-  tapping hearts no longer read the whole favourites table). Apply it before deploying this version.
+  tapping hearts no longer read the whole favourites table).
+- `0005_storage_days.sql` adds the daily storage record (each day's highest size), used by the optional billing
+  and written by every upload. Apply it before deploying this version: uploads fail without it.
 
 Apply them in order, each once. Back up first: `npx wrangler d1 export <database> --remote --output backup.sql`.
 
@@ -331,6 +337,10 @@ shared `pages.dev` link. With your own domain, a move is:
 
 Download names come from the database, so they survive copies that drop R2 metadata.
 
+On the domain, set **Caching → Configuration → Browser Cache TTL** to **Respect Existing Headers**. Its default
+(4 hours) replaces the site's own `no-cache` on `app.js`, `admin.js` and `style.css`, so after a deploy an open
+admin page could keep running the old code for hours.
+
 Once the custom domain works, send the old address there too: **Bulk Redirects** (account level) from
 `<name>.pages.dev` to `https://gallery.example.com`, with "Subpath matching", "Preserve path suffix" and
 "Preserve query string" on, so links already shared keep working. Leave "Include subdomains" off, so each
@@ -378,6 +388,36 @@ someone who already has its random 20-character address can load it.
 
 ---
 
+## Storage billing (optional)
+
+For hosting a gallery for someone else and charging for its storage. Off unless `BILLING` is set in
+`wrangler.toml`:
+
+```toml
+BILLING = '{"vat": 25.5, "timezone": "Europe/Helsinki", "rates": [{"from": "2026-11", "per_gb": 0.15}, {"from": "2027-01", "per_gb": 0.20}]}'
+```
+
+- **A month's fee:** the month's highest stored size, rounded up to a whole GB (1 GB = 1,000,000,000 bytes, so
+  2.3 GB is billed as 3 GB), times that month's price per GB, plus VAT. Net and VAT are each rounded up to the
+  cent. Example: 4.1 GB in a month at €0.15 is 5 GB × €0.15 = €0.75 + VAT 25.5% €0.20 = **€0.95**; at €0.20,
+  €1.00 + €0.26 = **€1.26**.
+- **Prices:** each rate applies from its month (`YYYY-MM`) until the next one, so a price change is one new line.
+  `vat` is a percentage (0 for none).
+- **What is measured:** the site keeps each day's highest size of its R2 bucket (the `storage_days` table). Each
+  upload save adds its files' exact sizes (from the check it does anyway), and the admin page recounts the whole
+  bucket once a day, which also catches deletes. A month starts from the size it carried over, so a month with no
+  uploads is billed at the size at its start. Files in the trash still count until they are removed (7 days).
+  Days are calendar days in `timezone`.
+- **Where:** in the admin, **Storage used** links to the **Billing** page: one row per month (the current one
+  "so far") with the highest size and its day, GB billed, price, net, VAT and total, and **Copy** for a line to
+  paste into an invoice. Whoever has the admin password sees it.
+- **Months before the record started** can be filled from Cloudflare's own figures (R2 → bucket → Metrics,
+  "Average Storage", which keeps 31 days), for example the size on the last day of the month:
+  `npx wrangler d1 execute <database> --remote --command "INSERT INTO storage_days (day, bytes) VALUES ('2026-11-30', 3380000000)"`.
+- Each bucket is billed on its own: other projects' buckets on the same Cloudflare account do not count.
+
+---
+
 ## Security and privacy
 
 - **Admin login:** password compared via SHA-256 hashes in constant time; session is an HMAC-signed,
@@ -414,7 +454,8 @@ someone who already has its random 20-character address can load it.
 - **Sort by date taken** works for JPEGs uploaded with this version or later (older uploads have no stored date).
 - **Remove GPS location** covers JPEG; PNG and WebP rarely carry location and are uploaded unchanged.
 - Pages Functions have no scheduled jobs, so the trash is emptied of old items when the admin page is opened.
-- Storage used is counted on demand (Recount), not live.
+- Storage used is recounted once a day (when the admin page opens) and grows with each upload; deletes show up at
+  the next recount, not at once.
 
 ---
 
@@ -437,6 +478,7 @@ tinygallery/
 ├── lib/
 │   ├── data.js            page data and access rules (folders, passwords, expiry, downloads)
 │   ├── og.js              Open Graph tags
+│   ├── billing.js         optional monthly storage billing
 │   ├── trash.js           trash: delete, restore, purge after 7 days
 │   └── util.js            sessions, folder passwords, tokens, JSON helpers
 └── public/

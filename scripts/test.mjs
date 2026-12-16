@@ -4,6 +4,7 @@
 // it creates and deletes albums, a folder and photos, and logs every admin session out at the end.
 // It only removes what it created itself.
 import { readFileSync } from 'node:fs';
+import { price, billingMonths } from '../lib/billing.js';
 
 const BASE = process.argv[2] || 'http://127.0.0.1:8788';
 if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(BASE)) {
@@ -68,6 +69,20 @@ const created = { albums: [], folder: null };
 try {
 	console.log(`Testing ${BASE}\n`);
 
+	console.log('Billing math');
+	const p = (bytes, rate) => { const r = price(bytes, rate, 25.5); return `${r.gb} ${r.net}+${r.tax}=${r.total}`; };
+	check('3.38 GB at €0.15: 4 GB, €0.76', p(3.38e9, 0.15) === '4 60+16=76', p(3.38e9, 0.15));
+	check('4.1 GB at €0.15: 5 GB, €0.95', p(4.1e9, 0.15) === '5 75+20=95', p(4.1e9, 0.15));
+	check('4.1 GB at €0.20: 5 GB, €1.26', p(4.1e9, 0.20) === '5 100+26=126', p(4.1e9, 0.20));
+	check('exactly 3 GB stays 3 GB', price(3e9, 0.15, 25.5).gb === 3);
+	const cfg = { vat: 25.5, rates: [{ from: '2026-11', per_gb: 0.15 }, { from: '2027-01', per_gb: 0.2 }] };
+	const rows = billingMonths(cfg, [{ day: '2026-11-30', bytes: 3.38e9 }, { day: '2026-12-15', bytes: 4.1e9 }, { day: '2026-12-25', bytes: 3.5e9 }], '2027-01-10');
+	const byMonth = Object.fromEntries(rows.map(r => [r.month, r]));
+	check('month peak is its highest day', byMonth['2026-12'].gb === 5 && byMonth['2026-12'].peak.day === '2026-12-15');
+	check('a month starts from the size before it', byMonth['2027-01'].peak.carried && byMonth['2027-01'].gb === 4 && byMonth['2027-01'].per_gb === 0.2);
+	check('newest month first, current marked', rows[0].month === '2027-01' && rows[0].current && rows.length === 3);
+	console.log('');
+
 	console.log('Admin login');
 	check('state needs login', (await admin('state', { jar: null })).status === 401);
 	check('wrong password refused', (await req('/api/admin/login', { method: 'POST', body: { password: 'wrong' }, jar: null })).status === 401);
@@ -102,6 +117,20 @@ try {
 	check('key of another album not taken', (await save(pub.id, [{ key: keys[0], w: 1, h: 1 }])).data?.photos?.[0]?.error === 'Key already used');
 	let st = (await admin('state')).data;
 	check('stored photo count', st.albums.find(a => a.id === pub.id)?.count === 2);
+
+	// Storage: a recount records today's size; a later save adds its files' sizes to it.
+	const counted = (await admin('storage', { method: 'POST' })).data;
+	await addPhoto(hid.id, 'size.jpg', hashOf(20));
+	st = (await admin('state')).data;
+	check('recount clears the daily recount flag', st.storageStale === false);
+	check('a save adds its files to the counted storage', st.storage.bytes === counted.bytes + 3 * 64, `${counted.bytes} -> ${st.storage.bytes}`);
+	const bill = await admin('billing');
+	if (st.billing) {
+		const now = bill.data?.months?.find(m => m.current);
+		check('billing shows this month with today\'s size', now?.peak?.bytes >= st.storage.bytes, JSON.stringify(now));
+	} else {
+		check('billing off without BILLING', bill.status === 404);
+	}
 	const home = (await req('/api/home', { jar: 'visitor' })).data;
 	check('public album on the home page', home.albums.some(a => a.slug === pub.slug && a.count === 2));
 	check('hidden album not on the home page', !home.albums.some(a => a.slug === hid.slug));

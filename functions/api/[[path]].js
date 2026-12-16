@@ -5,6 +5,7 @@ import {
 } from '../../lib/util.js';
 
 import { homeData, homeCoverPhotos, folderData, albumData, openFolder, siteName, imgBase, ALBUM_SQL, ALBUM_ORDER } from '../../lib/data.js';
+import { billingConfig, billingMonths, dayOf } from '../../lib/billing.js';
 import { TRASH_DAYS, trashPhotoStatements, trashAlbumStatements, runBatches, selectIn, restore, purge, trashKeys, filesOf } from '../../lib/trash.js';
 
 const MB = 1024 * 1024;
@@ -166,6 +167,7 @@ async function admin(path, request, env, waitUntil) {
 		return json({ ok: true });
 	}
 	if (res === 'storage' && method === 'POST') return recountStorage(env);
+	if (res === 'billing' && method === 'GET') return billing(env);
 	// A new session epoch makes every admin cookie invalid, on all devices.
 	if (res === 'logout-all' && method === 'POST') {
 		await setSetting(env, 'session_epoch', randomToken(12));
@@ -265,6 +267,9 @@ async function state(env) {
 		photographer: await siteName(env),
 		img: imgBase(env),
 		storage: setting('storage') ? JSON.parse(setting('storage')) : null,
+		// Not counted yet today: the admin page then recounts once, so each day has its size for the billing.
+		storageStale: !setting('storage') || dayOf(env, JSON.parse(setting('storage')).checked) !== dayOf(env),
+		billing: Boolean(billingConfig(env)),
 		photoCount: photoCount.n,
 		// Chosen home covers that are still in public albums, with keys so the picker can always show them.
 		homeCovers: await homeCoverPhotos(env),
@@ -301,8 +306,29 @@ async function recountStorage(env) {
 	} while (cursor);
 	for (let i = 0; i < orphans.length; i += 1000) await env.PHOTOS.delete(orphans.slice(i, i + 1000));
 	const storage = { bytes, checked: Date.now() };
-	await setSetting(env, 'storage', JSON.stringify(storage));
+	await env.DB.batch([
+		env.DB.prepare("INSERT INTO settings (key, value) VALUES ('storage', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+			.bind(JSON.stringify(storage)),
+		recordDayStatement(env).bind(dayOf(env), bytes),
+	]);
 	return json({ ...storage, removed: orphans.length });
+}
+
+// Keeps the highest size of each day, for the monthly billing: a later, lower count the same day does not lower it.
+const recordDayStatement = env => env.DB.prepare(
+	'INSERT INTO storage_days (day, bytes) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)',
+);
+
+// GET billing: one row per month, newest first (see lib/billing.js). Only when BILLING is set in wrangler.toml.
+async function billing(env) {
+	const config = billingConfig(env);
+	if (!config) return notFound();
+	const { results } = await env.DB.prepare('SELECT day, bytes FROM storage_days ORDER BY day').all();
+	return json({
+		vat: config.vat,
+		timezone: config.timezone,
+		months: billingMonths(config, results, dayOf(env)),
+	});
 }
 
 function cleanTitle(v) {
@@ -534,25 +560,35 @@ async function savePhotos(request, env, albumId) {
 
 	const heads = await Promise.all(toCheck.map(i => Promise.all(filesOf(items[i].key).map(f => env.PHOTOS.head(f)))));
 	const adds = [];
+	let addedBytes = 0;
 	toCheck.forEach((i, n) => {
 		if (heads[n].some(x => !x)) {
 			results[i] = { key: items[i].key, error: 'Upload incomplete, try again' };
 			remove.push(...filesOf(items[i].key));
 		} else {
 			adds.push({ i, name: heads[n][2].customMetadata?.name || 'photo.jpg' });
+			addedBytes += heads[n].reduce((sum, h) => sum + h.size, 0);
 		}
 	});
 
 	if (adds.length) {
-		// One write batch, in order: each photo goes after the album's last one.
+		// One write batch, in order: each photo goes after the album's last one. The same batch adds the new
+		// files' sizes to the counted storage (once it has been counted) and keeps today's highest size for billing.
 		let done;
 		try {
-			done = await env.DB.batch(adds.map(({ i, name }) => {
-				const p = items[i];
-				return env.DB.prepare(`INSERT INTO photos (album_id, key, name, w, h, taken_at, hash, sort)
-					VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM photos WHERE album_id = ?))`)
-					.bind(albumId, p.key, name, p.w, p.h, p.taken, p.hash, albumId);
-			}));
+			done = await env.DB.batch([
+				...adds.map(({ i, name }) => {
+					const p = items[i];
+					return env.DB.prepare(`INSERT INTO photos (album_id, key, name, w, h, taken_at, hash, sort)
+						VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM photos WHERE album_id = ?))`)
+						.bind(albumId, p.key, name, p.w, p.h, p.taken, p.hash, albumId);
+				}),
+				env.DB.prepare(`UPDATE settings SET value = json_set(value, '$.bytes', json_extract(value, '$.bytes') + ?)
+					WHERE key = 'storage'`).bind(addedBytes),
+				env.DB.prepare(`INSERT INTO storage_days (day, bytes)
+					SELECT ?, json_extract(value, '$.bytes') FROM settings WHERE key = 'storage'
+					ON CONFLICT(day) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`).bind(dayOf(env)),
+			]);
 		} catch (e) {
 			if (!isUnique(e)) throw e;
 			return fail('These photos were saved by another request at the same time; reload the page', 409);

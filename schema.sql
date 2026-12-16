@@ -6,6 +6,13 @@ CREATE TABLE IF NOT EXISTS settings (
 	value TEXT
 );
 
+-- The highest storage size seen on each day ('YYYY-MM-DD' in the billing time zone, UTC without billing),
+-- written by each upload save and by the storage recount. Used by the optional monthly billing.
+CREATE TABLE IF NOT EXISTS storage_days (
+	day TEXT PRIMARY KEY,
+	bytes INTEGER NOT NULL
+);
+
 -- Private folders, opened by token. Optional password and expiry date (last valid day, YYYY-MM-DD).
 CREATE TABLE IF NOT EXISTS folders (
 	id INTEGER PRIMARY KEY,

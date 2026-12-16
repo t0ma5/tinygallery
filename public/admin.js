@@ -273,10 +273,11 @@ function bindHeader() {
 
 /* Storage used in R2, counted only when the admin asks */
 
-function formatBytes(bytes) {
-	const gb = bytes / 1024 ** 3;
-	if (gb >= 1) return `${gb.toFixed(1)} GB`;
-	return `${Math.round(bytes / 1024 ** 2)} MB`;
+// Decimal units like Cloudflare's dashboard and the billing: 1 GB = 1,000,000,000 bytes.
+function formatBytes(bytes, digits = 1) {
+	const gb = bytes / 1e9;
+	if (gb >= 1) return `${gb.toFixed(digits)} GB`;
+	return `${Math.round(bytes / 1e6)} MB`;
 }
 
 function timeAgo(ms) {
@@ -293,7 +294,79 @@ function storageLine(storage) {
 	const recount = '<button type="button" class="link-btn" id="recount">Recount</button>';
 	const size = storage ? `${formatBytes(storage.bytes)} · ` : '';
 	const age = storage ? timeAgo(storage.checked) : 'not counted yet';
-	return `Storage used: ${size}${plural(S.photoCount, 'photo')} · ${age} · ${recount}`;
+	const label = S.billing ? '<a href="#billing">Storage used</a>' : 'Storage used:';
+	return `${label} ${size}${plural(S.photoCount, 'photo')} · ${age} · ${recount}`;
+}
+
+// Once a day the admin page recounts the bucket, so each day has its size for the billing (and deletes show up).
+let recountToday = null;
+function recountIfStale() {
+	if (!S.storageStale) return Promise.resolve();
+	recountToday ??= api('storage', { method: 'POST' })
+		.then(storage => {
+			S.storage = storage;
+			S.storageStale = false;
+			const line = document.getElementById('storage');
+			if (line) line.innerHTML = storageLine(S.storage);
+		})
+		.catch(() => {})
+		.finally(() => { recountToday = null; });
+	return recountToday;
+}
+
+/* Billing: the monthly storage fee, when BILLING is set in wrangler.toml */
+
+const euros = cents => `€${(cents / 100).toFixed(2)}`;
+const monthName = m => new Date(`${m}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const shortDay = d => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const perGb = r => `€${Number(r).toFixed(r * 100 % 1 ? 3 : 2)}`;
+
+// One line to paste into an invoice.
+function invoiceLine(m, vat) {
+	return `Photo storage ${monthName(m.month)}: highest ${formatBytes(m.peak.bytes, 2)}, billed ${m.gb} GB × ${perGb(m.per_gb)} = `
+		+ `${euros(m.net)} + VAT ${vat}% ${euros(m.tax)} = ${euros(m.total)}`;
+}
+
+async function renderBilling() {
+	// Today not counted yet: show the page now, and again once the recount (a few seconds on big buckets) is in.
+	if (S.storageStale) recountIfStale().then(() => { if (location.hash === '#billing' && !S.storageStale) renderBilling(); });
+	const b = await api('billing');
+	document.title = 'Billing · Admin';
+	const rows = b.months.map(m => `
+		<tr>
+			<td>${monthName(m.month)}${m.current ? ' <small>(so far)</small>' : ''}</td>
+			<td>${m.peak ? `${formatBytes(m.peak.bytes, 2)} <small>${m.peak.carried ? 'from start' : shortDay(m.peak.day)}</small>` : '<small>no data</small>'}</td>
+			<td>${m.peak ? `${m.gb} GB` : ''}</td>
+			<td>${perGb(m.per_gb)}</td>
+			<td>${m.peak ? euros(m.net) : ''}</td>
+			<td>${m.peak ? euros(m.tax) : ''}</td>
+			<td><b>${m.peak ? euros(m.total) : ''}</b></td>
+			<td>${m.peak ? `<button type="button" class="link-btn" data-line="${esc(invoiceLine(m, b.vat))}">Copy</button>` : ''}</td>
+		</tr>`).join('');
+	app.innerHTML = `
+		${header()}
+		<main class="admin">
+			<p><a class="btn-small" href="#">← Admin</a></p>
+			<h2 class="admin-h">Billing</h2>
+			<p class="admin-hint">Monthly storage fee: the month's highest stored size, rounded up to a whole GB
+				(1 GB = 1,000,000,000 bytes), times the price per GB, plus VAT ${b.vat}%. Amounts are rounded up to the cent.
+				Sizes are recorded at each upload and once a day; days are in ${esc(b.timezone.replace('_', ' '))} time.</p>
+			<p class="admin-hint" id="storage">${S.storageStale ? 'Counting today\'s storage…' : storageLine(S.storage)}</p>
+			<div class="billing-wrap">
+				<table class="billing">
+					<thead><tr><th>Month</th><th>Highest</th><th>Billed</th><th>Per GB</th><th>Net</th><th>VAT</th><th>Total</th><th></th></tr></thead>
+					<tbody>${rows}</tbody>
+				</table>
+			</div>
+		</main>`;
+	app.querySelector('.billing').addEventListener('click', e => {
+		const btn = e.target.closest('[data-line]');
+		if (!btn) return;
+		navigator.clipboard.writeText(btn.dataset.line).then(() => toast('Copied'), () => toast(btn.dataset.line));
+	});
+	document.getElementById('storage').addEventListener('click', e => {
+		if (e.target.closest('#recount')) { S.storageStale = true; recountToday = null; route(); }
+	});
 }
 
 /* Cover chooser for the home page or a folder */
@@ -1475,8 +1548,12 @@ function route() {
 		if (m) await renderAlbum(Number(m[1]));
 		else {
 			if (!justLoaded) S = await api('state');
-			if (folder) renderFolder(Number(folder[1]));
-			else renderMain();
+			if (location.hash === '#billing' && S.billing) await renderBilling();
+			else if (folder) renderFolder(Number(folder[1]));
+			else {
+				renderMain();
+				recountIfStale();
+			}
 		}
 		if (scrollTop) window.scrollTo(0, 0);
 	});

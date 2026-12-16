@@ -545,6 +545,16 @@ select.field { appearance: auto; }
 .link-btn:hover { color: var(--text); }
 .link-btn:disabled { text-decoration: none; cursor: default; }
 
+.admin-hint a { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+
+/* Billing: one row per month; scrolls sideways on a phone instead of squeezing the columns. */
+.billing-wrap { overflow-x: auto; margin-top: 8px; }
+.billing { border-collapse: collapse; font-size: 13px; white-space: nowrap; }
+.billing th, .billing td { padding: 8px 14px 8px 0; text-align: left; border-bottom: 1px solid var(--line); }
+.billing th { color: var(--muted); font-weight: 500; font-size: 12px; }
+.billing td small { color: var(--muted); }
+.billing td:nth-child(n+3):not(:last-child) { font-variant-numeric: tabular-nums; }
+
 .list-search {
 	max-width: 420px;
 	margin-bottom: 12px;
