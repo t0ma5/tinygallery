@@ -1,11 +1,15 @@
 # Tiny Gallery
 
-A small, fast photo gallery for **one photographer**, running entirely on Cloudflare's free tier:
+A small, fast photo gallery for **one photographer or several**, running entirely on Cloudflare's free tier:
 Pages for the site, Pages Functions for the API, **D1** for the database and **R2** for the photos.
-No framework, no build step, nothing to install: about 5,300 lines of plain JavaScript, HTML and CSS, plus two small vendored libraries for QR codes and ZIP files.
+No framework, no build step, nothing to install: about 7,000 lines of plain JavaScript, HTML and CSS, plus two small vendored libraries for QR codes and ZIP files.
 
 Minimal dark design: full-screen covers, a masonry grid, a clean photo viewer,
 easy downloads, and private album links you can share with anyone.
+
+Use it for yourself, or host it for others: each client gets their own address, admin panel, database and photo
+storage, and you get an [owner panel](#owner-panel) with storage limits, prices and bills. See
+[Several clients](#several-clients-optional).
 
 - **Live demo:** <https://tinygallery.pages.dev/>
 - **Private folder (demo):** <https://tinygallery.pages.dev/f/RtcvX8TEzivg>
@@ -82,7 +86,8 @@ easy downloads, and private album links you can share with anyone.
 - Optional **password** and **expiry date** per folder, set by the photographer.
 
 **For the photographer (admin at `/admin`)**
-- One admin account, one password (a Cloudflare secret). No sign-ups, no user management.
+- One admin account and password per gallery, no sign-ups. With [several clients](#several-clients-optional), each
+  has their own and gets it through an invite link.
 - Albums with title and date, shown on the **home page**, **hidden**, or inside a **private folder**.
 - **Drag to reorder** albums and photos (mouse or touch), and **Sort by date taken** (read from EXIF at upload).
 - The album editor shows photos in **justified rows** at their real shape, so portrait and landscape are easy to
@@ -631,7 +636,7 @@ itself (see [Local development](#local-development)).
 ## Known limitations
 
 - **HEIC** (iPhone) photos upload only from Safari; other browsers cannot decode them. Export as JPEG first.
-- One admin, no roles, no visitor accounts. Favourites live in one browser: someone who switches phones starts over.
+- One admin per gallery, no roles, no visitor accounts. Favourites live in one browser: someone who switches phones starts over.
 - **Download all** on phones builds the ZIP in memory: very large albums can fail there (download in parts with the
   favourites filter, or use a computer).
 - **Sort by date taken** works for JPEGs uploaded with this version or later (older uploads have no stored date).
