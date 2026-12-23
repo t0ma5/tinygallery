@@ -298,7 +298,7 @@ function storageLine(storage) {
 	const size = storage ? `${formatBytes(storage.bytes)} · ` : '';
 	const age = counting ? 'counting…' : storage ? timeAgo(storage.checked) : 'not counted yet';
 	const failed = recountFailed && !counting ? ' · the last count did not work' : '';
-	const label = S.billing ? '<a href="#billing">Storage used</a>' : 'Storage used:';
+	const label = S.billing ? '<a href="#billing">Storage used</a> ·' : 'Storage used:';
 	return `${label} ${size}${plural(S.photoCount, 'photo')} · ${age}${failed}${counting ? '' : ` · ${button}`}`;
 }
 
