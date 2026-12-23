@@ -49,6 +49,7 @@ easy downloads, and private album links you can share with anyone.
 - [Costs and limits](#costs-and-limits)
 - [Custom domain and moving accounts](#custom-domain-and-moving-accounts) · [Image domain](#image-domain)
 - [Storage billing (optional)](#storage-billing-optional)
+- [Several clients (optional)](#several-clients-optional)
 - [Security and privacy](#security-and-privacy)
 - [Known limitations](#known-limitations)
 - [Project structure](#project-structure)
@@ -145,7 +146,7 @@ flowchart LR
 | `functions/img/[[path]].js` | Serves photos from R2 at `/img/<key>/<t\|d\|o>` (thumb, display, original), with year-long immutable caching and an edge cache. `?dl` forces a download with the original file name. With an [image domain](#image-domain) set, only originals and downloads come through here. |
 | `public/_routes.json` | Runs Functions only on `/`, `/a/*`, `/api/*`, `/f/*` and `/img/*`; everything else is a static file, and unknown addresses get `404.html`. |
 | `functions/index.js`, `functions/f`, `functions/a` | Return the same HTML shell with Open Graph tags filled in on the server, because chat apps do not run JavaScript. |
-| `lib/` | Shared code: page data and access rules (`data.js`), link previews (`og.js`), trash (`trash.js`), optional billing (`billing.js`), sessions and helpers (`util.js`). |
+| `lib/` | Shared code: page data and access rules (`data.js`), link previews (`og.js`), trash (`trash.js`), optional billing (`billing.js`), sessions and helpers (`util.js`), one database and bucket per hostname for [several clients](#several-clients-optional) (`clients.js`) and their [owner panel](#owner-panel) (`owner.js`). |
 | **D1** (SQLite) | `albums`, `folders`, `photos`, `favorites`, `trash`, `storage_days`, `settings`, `login_attempts`. See [`schema.sql`](schema.sql); upgrades in [`migrations/`](migrations). |
 | `scripts/setup.mjs` | One-command setup on your Cloudflare account. |
 | **R2** | Three files per photo under a random 20-character key: `<key>/o` original, `<key>/d` display JPEG, `<key>/t` thumbnail JPEG. |
@@ -294,14 +295,20 @@ npx wrangler pages dev public
 Wrangler simulates D1 and R2 on your machine (`.wrangler/`), so local uploads never touch Cloudflare.
 `.dev.vars` and `.wrangler/` are git-ignored.
 
-**Tests:** with the local server running (`npm run dev`), `npm test` runs about 130 checks. The first half needs
+**Tests:** with the local server running (`npm run dev`), `npm test` runs about 320 checks. The first part needs
 no server (`node scripts/test-lib.mjs` runs it alone; Node 22.13+): the real API code against an in-memory
 database and a pretend bucket, for what a local server cannot show, such as a write that fails partway, a save
-during a recount, 10,000 photos, and the number of database and bucket calls per request (the local server does
-not enforce the free plan's limits). The second half calls the local server: access rules, passwords, expiry,
+during a recount, 10,000 photos, the number of database and bucket calls per request (the local server does
+not enforce the free plan's limits), and [several clients](#several-clients-optional) side by side. The second part calls the local server: access rules, passwords, expiry,
 downloads switch, originals, favourites, uploads and duplicates, bulk move, delete and reorder, trash and restore,
 recount, sessions. It refuses to run against anything but `127.0.0.1` or `localhost` and removes only what it
 created.
+
+`npm run test:multi` checks [several clients](#several-clients-optional) and needs no server running: it makes a
+copy of the site with two clients in `.wrangler/test-multi`, starts its own local server on port 8789, calls it
+under two hostnames to show that nothing of one client is reachable at the other (albums, folders, photo files,
+sessions, unlocked folders, invites, passwords), then the [owner panel](#owner-panel) under a third, and stops
+the server again. `node scripts/test-multi.mjs --serve` keeps that server up afterwards for a look in a browser.
 
 ---
 
@@ -448,12 +455,134 @@ BILLING = '{"vat": 25.5, "timezone": "Europe/Helsinki", "rates": [{"from": "2026
 
 ---
 
+## Several clients (optional)
+
+One deployment can host several photographers. Each gets their own hostname, **their own D1 database and their
+own R2 bucket**, and their own admin password. Nothing is shared: albums, folders, photos, settings, sessions and
+folder passwords of one client do not exist at another. Off unless `CLIENTS` is set in `wrangler.toml`; without
+it the site is the single gallery described everywhere else in this file.
+
+```toml
+[vars]
+CLIENTS = '{"maria.example.com": {"id": "maria", "db": "DB_MARIA", "photos": "PHOTOS_MARIA", "name": "Maria"}, "jan.example.com": {"id": "jan", "db": "DB_JAN", "photos": "PHOTOS_JAN", "name": "Jan"}}'
+
+[[d1_databases]]
+binding = "DB_MARIA"
+database_name = "gallery-maria"
+database_id = "..."
+
+[[r2_buckets]]
+binding = "PHOTOS_MARIA"
+bucket_name = "gallery-maria"
+```
+
+- **`CLIENTS`** is one line of JSON, keyed by hostname (lowercase, as visitors type it). Per client: `id` (lowercase
+  letters, digits, dashes; never change it later, it is part of the client's sessions and password), `db` and
+  `photos` (the names of that client's D1 and R2 bindings), and optionally `name` (the site name until the client
+  sets their own), `img` (their [image domain](#image-domain)) and `billing` (same content as
+  [`BILLING`](#storage-billing-optional), as JSON inside the line). The deployment's own `IMG_URL` and `BILLING`
+  are not used for clients (with an [owner panel](#owner-panel), `BILLING` is the default for a client without
+  `billing`).
+- **`SESSION_SECRET`**, at least 32 random characters, signs every client's sessions and protects their
+  passwords: `npx wrangler pages secret put SESSION_SECRET --project-name <name>`. Changing it logs everyone out
+  **and makes every client's password invalid** (each then needs a new invite), so set it once and keep a copy.
+  `ADMIN_PASSWORD` is not used while `CLIENTS` is set.
+- **A new client:** create their database and bucket, run `schema.sql` on the database, add the two bindings and
+  the client's entry to `CLIENTS`, add their hostname to the Pages project (Custom domains), deploy, then send
+  them an invite.
+- **Invites:** `node scripts/invite.mjs maria.example.com --remote` prints a link,
+  `https://maria.example.com/admin#invite=...`. Whoever opens it first chooses the admin password (12 to 200
+  characters) and is logged in. It works once, for 7 days, and a new invite replaces an unused one. A forgotten
+  password is reset the same way. The database only ever holds a hash of the link's token. `--local` writes to
+  the local test database instead; one of the two must be given.
+- **Change password** is on the admin's main page. It asks for the current one and logs out the other devices.
+- **Any other hostname answers 404** on every page and API address, also `<name>.pages.dev`. Only static files
+  that are the same for everyone (the admin page's HTML, scripts, styles, fonts) are served on every hostname.
+- **A mistake in the setup closes the site (503)** instead of opening the wrong gallery: `CLIENTS` that is not
+  valid, two hosts with the same `id`, database or bucket, a binding that does not exist, or a missing or short
+  `SESSION_SECRET`. The reason is in the Functions log.
+- One hostname per client: send `www` or an old address there with a redirect rule on the domain.
+- Function requests, and the D1 and R2 free limits, are still counted for the whole Cloudflare account (see
+  [Costs and limits](#costs-and-limits)): the clients share them. With the
+  [rate limiting rule](#custom-domain-and-moving-accounts), add `/api/admin/invite` to its paths.
+
+### Owner panel
+
+For the one who hosts the clients: a page that lists them and sets each one's status, storage limit, prices and
+bills. Off unless `OWNER_HOST` is set; without it nothing here applies and `/api/owner` answers 404 everywhere.
+
+```toml
+[vars]
+OWNER_HOST = "panel.example.com"
+BILLING = '{"vat": 25.5, "timezone": "Europe/Helsinki"}'
+
+[[d1_databases]]
+binding = "OWNER_DB"
+database_name = "gallery-owner"
+database_id = "..."
+```
+
+- **Setup:** create the database and run `owner-schema.sql` on it
+  (`npx wrangler d1 execute gallery-owner --remote --file owner-schema.sql`), set the secret `OWNER_PASSWORD`
+  (at least 12 characters; `npx wrangler pages secret put OWNER_PASSWORD --project-name <name>`), add the
+  hostname to the Pages project and deploy. The panel is at `https://panel.example.com/owner`. That hostname has
+  no gallery: every other gallery address on it answers 404. The panel's API answers only there; it reaches the
+  clients' databases and no bucket. A client's site never reads the owner database.
+- **Put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) in front of that
+  hostname** (recommended): the panel's own protection is one password with 5 tries per 15 minutes and a 7-day
+  session. Add `/api/owner/login` to the [rate limiting rule](#custom-domain-and-moving-accounts) too.
+- **How it reaches a client's site:** the owner database holds the truth. Each change is saved there first and
+  then copied into that client's database as one settings row, which is all the client's site reads. If the
+  copy fails the panel says so, and loading the panel copies it again. `BILLING` of the deployment gives the
+  time zone and the default VAT for clients without a `billing` of their own; the panel sets prices, never the
+  time zone. A client gets its row the first time the panel loads, with the prices of its `billing` or of
+  `BILLING`, and is listed as "not connected", with its bills, after it is taken out of `CLIENTS`.
+- **Storage limit** in GB (1 GB = 1,000,000,000 bytes), or none. It is checked on the server against the counted
+  storage, trash included: an upload takes the photos that still fit and refuses the rest, and says that
+  emptying the trash frees space. The client sees a bar ("3.7 of 10 GB") with a warning from 80% and from 95%.
+  The gallery stays online when it is full, and restoring from the trash always works.
+- **Status:** *paused*: visitors get "This gallery is closed for now" (the API answers 503, link previews show
+  the site name only, originals, downloads, folder passwords and favourites are refused); the client can log
+  in, look and delete, but not upload. *Closed*: the same, and the client cannot log in; open sessions stop at
+  once. Thumbnails and display copies whose address someone already has **keep loading** in both: they are
+  public files, cached for a year, also on an [image domain](#image-domain). Neither status changes the bills:
+  files that are stored are billed. To stop billing, set the price to 0 from a coming month.
+- **Prices** per client: from a month, per GB, optionally with their own VAT. A price can be added or replaced
+  for the current month or a later one, and removed while it has not started. **Bills:** when the panel loads,
+  each finished month with a recorded size gets its bill, which never changes afterwards, whatever happens to
+  prices or sizes later. Mark a bill paid or unpaid; the client sees the same figures and Paid or Unpaid on
+  their Billing page. Totals per calendar year, per client and for all. It is a calculation, not an invoice.
+  Bills are made when the panel is opened, from the sizes each gallery recorded day by day, so a month is not
+  lost when the panel stays closed for a while.
+- **Invite links** can be made and cancelled in the panel, like `scripts/invite.mjs` does. **Open as client**
+  opens the client's admin with a one-time link (60 seconds) and a session of 2 hours that is marked as the
+  owner's: the admin says so, it works for a paused or closed client, it cannot change the client's password,
+  and the client's "Log out on all devices" ends it. Every use is in the panel's log, with logins and changes.
+- **New clients** are still added in `wrangler.toml` as above; the panel cannot create them.
+- **Up to 40 clients.** Loading the panel makes one database call per client, and the free plan allows 50 per
+  request. With more, the panel says so and lists the rest without their figures (and makes no bills for them).
+- A mistake in this setup closes the panel (503), and the galleries too when `OWNER_HOST` is also a client's
+  hostname or a client is given the `OWNER_DB` binding.
+
+`npm run test:multi` checks all of this with two clients and an owner panel on a local server it starts and stops
+itself (see [Local development](#local-development)).
+
+---
+
 ## Security and privacy
 
 - **Admin login:** password compared via SHA-256 hashes in constant time; session is an HMAC-signed,
   `HttpOnly`, `Secure`, `SameSite=Strict` cookie valid for 30 days. The signing key is derived from the password,
   so **changing the password logs out every session**; **Log out on all devices** in the admin does the same without
   a new password (use it after losing a logged-in phone or laptop). 5 failed logins per IP lock that IP out for 15 minutes.
+- **With [several clients](#several-clients-optional):** each request gets only its own client's database and
+  bucket, chosen by hostname before any other code runs. Admin passwords are salted PBKDF2-SHA256 hashes
+  (10,000 rounds, as for folders) of the password keyed with `SESSION_SECRET` first, so a copy of a database
+  without that secret is not enough to try passwords against. Session and folder cookies are signed with a key
+  made from `SESSION_SECRET` and the client's id: a cookie of one client is worthless at another. A new password
+  (by invite or by change) logs out that client's other devices. Invite tokens are 32 random characters, kept
+  only as a SHA-256 hash, in the link's `#` part so they reach no server log; invites allow 5 wrong tries per IP
+  in 15 minutes, counted apart from the login's.
 - **CSRF:** admin writes require a custom `x-admin` header that cross-site forms cannot send, on top of `SameSite`.
 - **Private folders** are link-only unless you set a password: anyone who has the link can open it and forward it.
   Tokens are 12 random base62 characters (about 71 bits). Use **New link** to revoke, or an expiry date.
@@ -502,13 +631,17 @@ BILLING = '{"vat": 25.5, "timezone": "Europe/Helsinki", "rates": [{"from": "2026
 tinygallery/
 ├── wrangler.toml          Pages config: project name, D1 and R2 bindings, site name, footer link, image domain
 ├── schema.sql             D1 tables for a new install
+├── owner-schema.sql       D1 tables of the owner panel's database (several clients)
 ├── migrations/            schema upgrades for existing installs (0002 to 0006)
-├── package.json           npm run dev / npm test / npm run setup
+├── package.json           npm run dev / npm test / npm run test:multi / npm run setup
 ├── scripts/setup.mjs      one-command setup on Cloudflare
+├── scripts/invite.mjs     invite link for a client's admin password (several clients)
 ├── scripts/test.mjs       API checks against the local server
 ├── scripts/test-lib.mjs   checks without a server: in-memory database, pretend bucket
+├── scripts/test-multi.mjs two clients and an owner panel on a local server of its own
 ├── functions/
 │   ├── api/[[path]].js    JSON API (public + admin)
+│   ├── api/owner/[[path]].js  the owner panel's API (only on OWNER_HOST)
 │   ├── img/[[path]].js    photo files from R2, edge-cached, downloads
 │   ├── index.js           /        HTML + link-preview tags
 │   ├── a/[[path]].js      /a/*     HTML + link-preview tags
@@ -517,11 +650,14 @@ tinygallery/
 │   ├── data.js            page data and access rules (folders, passwords, expiry, downloads)
 │   ├── og.js              Open Graph tags
 │   ├── billing.js         optional monthly storage billing
+│   ├── clients.js         several clients: a database and bucket per hostname
+│   ├── owner.js           owner panel: status, storage limit, prices, bills
 │   ├── trash.js           trash: delete, restore, purge after 7 days
 │   └── util.js            sessions, folder passwords, tokens, JSON helpers
 └── public/
     ├── index.html, app.js     public pages
     ├── admin.html, admin.js   admin panel
+    ├── owner.html, owner.js   owner panel (several clients)
     ├── style.css
     ├── fonts/                 Montserrat (SIL OFL)
     ├── vendor/                qrcode-generator (QR codes), client-zip (ZIP files), both MIT

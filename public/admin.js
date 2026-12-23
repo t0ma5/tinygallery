@@ -222,6 +222,79 @@ function renderLogin() {
 	});
 }
 
+/* Invite link, on a site with several clients: /admin#invite=<token> lets its holder choose the admin password.
+   The same kind of link resets a forgotten one. */
+
+function takeInvite() {
+	const m = location.hash.match(/^#invite=([A-Za-z0-9]{32})$/);
+	if (!m) return null;
+	// Out of the address bar and the tab's history at once: until it is used, the link is as good as the password.
+	history.replaceState(null, '', location.pathname + location.search);
+	return m[1];
+}
+
+// From the owner panel, "Open as client": /admin#owner=<token> is good once, for a minute, and gives a session
+// marked as the site owner's.
+function takeEntry() {
+	const m = location.hash.match(/^#owner=([A-Za-z0-9]{32})$/);
+	if (!m) return null;
+	history.replaceState(null, '', location.pathname + location.search);
+	return m[1];
+}
+
+async function enterAsOwner(token) {
+	try {
+		await api('owner-entry', { method: 'POST', body: { token } });
+	} catch (e) {
+		renderLogin();
+		document.getElementById('login-error').textContent = 'This link has been used or is over a minute old. Open the gallery again from the owner panel.';
+		return;
+	}
+	await start();
+}
+
+// Both fields must match before anything is sent. Answers the password, or null after showing why not.
+function chosenPassword(first, second, errorEl) {
+	const problem = first.value.length < 12 ? 'Use at least 12 characters'
+		: first.value !== second.value ? 'The two passwords are not the same' : '';
+	errorEl.textContent = problem;
+	if (problem) (first.value.length < 12 ? first : second).focus();
+	return problem ? null : first.value;
+}
+
+function renderInvite(token) {
+	document.title = 'Admin';
+	app.innerHTML = `
+		<main class="notice">
+			<form class="login" id="invite">
+				<h1>Choose a password</h1>
+				<p>For the admin of this gallery. At least 12 characters; a few words in a row are easy to remember.</p>
+				<input class="field" type="password" id="invite-password" minlength="12" maxlength="200" autocomplete="new-password"
+					placeholder="New password" aria-label="New password" required autofocus>
+				<input class="field" type="password" id="invite-repeat" maxlength="200" autocomplete="new-password"
+					placeholder="Repeat password" aria-label="Repeat password" required>
+				<label class="check"><input type="checkbox" id="invite-show"> Show</label>
+				<button class="btn-outline" type="submit">Save and log in</button>
+				<p class="login-error" id="invite-error" role="alert"></p>
+			</form>
+		</main>`;
+	const first = document.getElementById('invite-password');
+	const second = document.getElementById('invite-repeat');
+	const error = document.getElementById('invite-error');
+	document.getElementById('invite-show').onchange = e => { first.type = second.type = e.target.checked ? 'text' : 'password'; };
+	document.getElementById('invite').addEventListener('submit', async e => {
+		e.preventDefault();
+		const password = chosenPassword(first, second, error);
+		if (!password) return;
+		try {
+			await api('invite', { method: 'POST', body: { token, password } });
+			await start();
+		} catch (err) {
+			error.textContent = err.message;
+		}
+	});
+}
+
 /* Helpers for where an album lives */
 
 const folderOf = id => S.folders.find(f => f.id === id);
@@ -262,7 +335,17 @@ const header = () => `
 			<a class="btn-small" href="/" target="_blank" rel="noopener">View site</a>
 			<button class="btn-small" id="logout">Log out</button>
 		</div>
-	</header>`;
+	</header>
+	${banners()}`;
+
+// From the owner panel: who is signed in, and a gallery that is paused or closed.
+function banners() {
+	const lines = [];
+	if (S.asOwner) lines.push('You are signed in as the site owner.');
+	if (S.status === 'paused') lines.push('This gallery is paused: visitors see "This gallery is closed for now", and uploads are off. You can still look at your photos and delete them. Contact the site owner.');
+	if (S.status === 'closed') lines.push('This gallery is closed: visitors see "This gallery is closed for now", uploads are off and the client cannot log in.');
+	return lines.map(l => `<p class="banner" role="status">${l}</p>`).join('');
+}
 
 function bindHeader() {
 	document.getElementById('logout').onclick = () => run(async () => {
@@ -299,7 +382,24 @@ function storageLine(storage) {
 	const age = counting ? 'counting…' : storage ? timeAgo(storage.checked) : 'not counted yet';
 	const failed = recountFailed && !counting ? ' · the last count did not work' : '';
 	const label = S.billing ? '<a href="#billing">Storage used</a> ·' : 'Storage used:';
+	if (S.limit && storage) return limitedStorage(storage, `${label} `, `${plural(S.photoCount, 'photo')} · ${age}${failed}${counting ? '' : ` · ${button}`}`);
 	return `${label} ${size}${plural(S.photoCount, 'photo')} · ${age}${failed}${counting ? '' : ` · ${button}`}`;
+}
+
+// With a storage limit (set in the owner panel): "3.7 of 10 GB", a bar, and from 80% a warning in words.
+const limitText = bytes => (bytes >= 1e9 ? `${Number((bytes / 1e9).toFixed(2))} GB` : formatBytes(bytes));
+function limitedStorage(storage, label, rest) {
+	const share = storage.bytes / S.limit;
+	const percent = Math.min(100, Math.floor(share * 100));
+	const used = `${storage.bytes >= 1e9 ? (storage.bytes / 1e9).toFixed(1) : formatBytes(storage.bytes)} of ${limitText(S.limit)}`;
+	const level = share >= 1 ? 'full' : share >= 0.95 ? 'high' : share >= 0.8 ? 'warn' : '';
+	const warning = share >= 1 ? 'Storage is full: nothing more can be uploaded. Delete photos and empty the trash to free space, or ask the site owner for more.'
+		: share >= 0.95 ? `Storage is almost full (${percent}%). Photos in the trash count too: emptying it frees space.`
+		: share >= 0.8 ? `Storage is ${percent}% full. Photos in the trash count too.` : '';
+	return `${label}${used} · ${rest}
+		<span class="storage-bar${level ? ` ${level}` : ''}" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100"
+			aria-valuenow="${percent}" aria-valuetext="${used}, ${percent}%"><span style="width: ${percent}%"></span></span>
+		${warning ? `<strong class="storage-warning${level === 'warn' ? '' : ' high'}">${warning}</strong>` : ''}`;
 }
 
 // The storage line is on the main page and the billing page; other pages have none.
@@ -382,6 +482,8 @@ async function renderBilling() {
 	if (S.storageStale) recountIfStale().then(r => { if (r && location.hash === '#billing') renderBilling(); });
 	const b = await api('billing');
 	document.title = 'Billing · Admin';
+	// Paid or unpaid is marked in the owner panel, for the months that are over.
+	const marked = b.months.some(m => m.paid !== undefined);
 	const rows = b.months.map(m => `
 		<tr>
 			<td>${monthName(m.month)}${m.current ? ' <small>(so far)</small>' : ''}</td>
@@ -391,20 +493,23 @@ async function renderBilling() {
 			<td>${m.peak ? euros(m.net) : ''}</td>
 			<td>${m.peak ? euros(m.tax) : ''}</td>
 			<td><b>${m.peak ? euros(m.total) : ''}</b></td>
-			<td>${m.peak ? `<button type="button" class="link-btn" data-line="${esc(invoiceLine(m, b.vat))}">Copy</button>` : ''}</td>
+			${marked ? `<td>${m.paid === undefined ? '' : m.paid ? 'Paid' : '<b>Unpaid</b>'}</td>` : ''}
+			<td>${m.peak ? `<button type="button" class="link-btn" data-line="${esc(invoiceLine(m, m.vat ?? b.vat))}">Copy</button>` : ''}</td>
 		</tr>`).join('');
+	// Prices set in the owner panel may each have their own VAT.
+	const vats = [...new Set(b.months.map(m => m.vat ?? b.vat))];
 	app.innerHTML = `
 		${header()}
 		<main class="admin">
 			<p><a class="btn-small" href="#">← Admin</a></p>
 			<h2 class="admin-h">Billing</h2>
 			<p class="admin-hint">Monthly storage fee: the month's highest stored size, rounded up to a whole GB
-				(1 GB = 1,000,000,000 bytes), times the price per GB, plus VAT ${b.vat}%. Amounts are rounded up to the cent.
+				(1 GB = 1,000,000,000 bytes), times the price per GB, plus VAT${vats.length === 1 ? ` ${vats[0]}%` : ' (each month\'s rate is in its Copy line)'}. Amounts are rounded up to the cent.
 				Sizes are recorded at each upload and once a day; days are in ${esc(b.timezone.replace('_', ' '))} time.</p>
 			<p class="admin-hint" id="storage">${storageLine(S.storage)}</p>
 			<div class="billing-wrap">
 				<table class="billing">
-					<thead><tr><th>Month</th><th>Highest</th><th>Billed</th><th>Per GB</th><th>Net</th><th>VAT</th><th>Total</th><th></th></tr></thead>
+					<thead><tr><th>Month</th><th>Highest</th><th>Billed</th><th>Per GB</th><th>Net</th><th>VAT</th><th>Total</th>${marked ? '<th>Status</th>' : ''}<th></th></tr></thead>
 					<tbody>${rows}</tbody>
 				</table>
 			</div>
@@ -727,6 +832,21 @@ function renderMain() {
 			<p class="admin-hint">Watermark: drawn on the display copy of photos uploaded from now on, not on thumbnails or originals. Leave empty for none.</p>
 			<p class="admin-hint">Lost a phone or laptop that was logged in?
 				<button type="button" class="link-btn" id="logout-all">Log out on all devices</button></p>
+			${S.ownPassword && !S.asOwner ? `
+			<p class="admin-hint">Admin password:
+				<button type="button" class="link-btn" id="change-password" aria-expanded="false" aria-controls="account-password">Change password</button></p>
+			<form class="password-form" id="account-password" hidden>
+				<input class="field" type="password" id="current-password" maxlength="200" autocomplete="current-password"
+					placeholder="Current password" aria-label="Current password" required>
+				<input class="field" type="password" id="account-new" minlength="12" maxlength="200" autocomplete="new-password"
+					placeholder="New (12+ characters)" aria-label="New password, at least 12 characters" required>
+				<input class="field" type="password" id="account-repeat" maxlength="200" autocomplete="new-password"
+					placeholder="Repeat new password" aria-label="Repeat new password" required>
+				<label class="check"><input type="checkbox" id="account-show"> Show</label>
+				<button class="btn-small" type="submit">Save password</button>
+				<button class="btn-small" type="button" id="account-cancel">Cancel</button>
+				<p class="login-error" id="account-error" role="alert"></p>
+			</form>` : ''}
 
 			<h2 class="admin-h">Public home page</h2>
 			<div class="folder-row">
@@ -859,6 +979,36 @@ function renderMain() {
 		await api('logout-all', { method: 'POST' });
 		renderLogin();
 	});
+
+	// Only on a site with several clients, where the password is the client's own.
+	const accountForm = document.getElementById('account-password');
+	if (accountForm) {
+		const toggle = document.getElementById('change-password');
+		const fields = ['current-password', 'account-new', 'account-repeat'].map(id => document.getElementById(id));
+		const error = document.getElementById('account-error');
+		const show = open => {
+			accountForm.hidden = !open;
+			toggle.setAttribute('aria-expanded', String(open));
+			if (open) fields[0].focus();
+			else { accountForm.reset(); error.textContent = ''; fields.forEach(f => { f.type = 'password'; }); }
+		};
+		toggle.onclick = () => show(accountForm.hidden);
+		document.getElementById('account-cancel').onclick = () => show(false);
+		document.getElementById('account-show').onchange = e => fields.forEach(f => { f.type = e.target.checked ? 'text' : 'password'; });
+		accountForm.onsubmit = async e => {
+			e.preventDefault();
+			const password = chosenPassword(fields[1], fields[2], error);
+			if (!password) return;
+			try {
+				await api('password', { method: 'PUT', body: { current: fields[0].value, password } });
+				show(false);
+				toast('Password changed. Other devices are logged out.');
+			} catch (err) {
+				// Shown next to the form, where the mistake is (a wrong current password, mostly).
+				if (!(err instanceof LoginNeeded)) error.textContent = err.message;
+			}
+		};
+	}
 
 	document.getElementById('site-name').addEventListener('submit', e => {
 		e.preventDefault();
@@ -1335,6 +1485,10 @@ async function renderAlbum(id) {
 	async function upload(files) {
 		files = files.filter(f => PHOTO_TYPES.test(f.type));
 		if (!files.length) return toast('Choose JPEG, PNG or WebP photos');
+		if (S.status && S.status !== 'active') {
+			input.value = '';
+			return toast('This gallery is paused: uploads are off');
+		}
 		if (busy) {
 			input.value = '';
 			return toast('Wait for the current upload to finish, then add these');
@@ -1351,6 +1505,10 @@ async function renderAlbum(id) {
 		let next = 0;
 		let processed = 0; // files uploaded, skipped or failed
 		let stopped = false;
+		// The server refused for the storage limit or a pause: no more files are sent, and nothing is tried again.
+		// What was saved before stays. refused: files that were sent and turned away.
+		let full = '';
+		let refused = 0;
 		let orderNote = '';
 		const status = () => {
 			progress.textContent = `Uploading ${Math.min(processed + 1, files.length)} / ${files.length}` + (skipped ? ` · ${skipped} already in the album` : '');
@@ -1372,6 +1530,7 @@ async function renderAlbum(id) {
 					if (e instanceof LoginNeeded) { stopped = true; return; }
 					// One retry for a dropped connection; the server answers a repeated save with the photos it already added.
 					if (attempt === 0 && !e.status) continue;
+					if (e.data?.paused) { full = e.message; refused += batch.length; return; }
 					batch.forEach(b => failed.push(`${files[b.i].name} (${e.message})`));
 					return;
 				}
@@ -1379,6 +1538,7 @@ async function renderAlbum(id) {
 			res.photos.forEach((p, n) => {
 				const { i } = batch[n];
 				if (p.duplicate) { skipped++; return; }
+				if (p.limit) { full = p.error; refused++; return; }
 				if (p.error) { failed.push(`${files[i].name} (${p.error})`); return; }
 				added[i] = p;
 				finishOrder.push(p.id);
@@ -1402,7 +1562,7 @@ async function renderAlbum(id) {
 		};
 
 		const worker = async () => {
-			while (!stopped && next < files.length) {
+			while (!stopped && !full && next < files.length) {
 				const i = next++;
 				status();
 				try {
@@ -1413,6 +1573,7 @@ async function renderAlbum(id) {
 					else if (!timer) timer = setTimeout(flush, SAVE_WAIT);
 				} catch (e) {
 					if (e instanceof LoginNeeded) { stopped = true; return; }
+					if (e.refused) { full = e.message; refused++; continue; }
 					failed.push(`${files[i].name} (${e.message})`);
 				} finally {
 					processed++;
@@ -1420,6 +1581,9 @@ async function renderAlbum(id) {
 			}
 		};
 		try {
+			// With a storage limit the files wait for that count too: right after the trash was emptied the old,
+			// higher size would have them refused.
+			if (S.limit) await saving;
 			await Promise.all(Array.from({ length: Math.min(PARALLEL, files.length) }, worker));
 			while (!stopped && pending.length) flush();
 			clearTimeout(timer);
@@ -1450,7 +1614,13 @@ async function renderAlbum(id) {
 		if (orderNote) parts.push(orderNote);
 		if (skipped) parts.push(`${skipped} skipped, already in the album`);
 		if (failed.length) parts.push(`failed: ${failed.join(', ')}`);
-		const summary = `Done. ${parts.join('. ')}.`;
+		let summary = `Done. ${parts.join('. ')}.`;
+		if (full) {
+			const left = refused + files.length - processed;
+			summary = `Stopped. ${parts.join('. ')}. ${plural(left, 'photo')} not uploaded. ${full}`;
+			// The storage line and its bar, the next time they show.
+			S.storageStale = true;
+		}
 		if (!here()) return toast(`"${a.title}": ${summary}`);
 		input.value = '';
 		progress.textContent = summary;
@@ -1519,7 +1689,10 @@ async function putFile(key, size, blob, name) {
 		renderLogin();
 		throw new LoginNeeded();
 	}
-	if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Upload failed (${res.status})`);
+	if (!res.ok) {
+		const data = await res.json().catch(() => ({}));
+		throw Object.assign(new Error(data.error || `Upload failed (${res.status})`), { refused: Boolean(data.limit || data.paused) });
+	}
 }
 
 // Fingerprint of the file exactly as chosen (before GPS removal), so the same photo is recognised again.
@@ -1614,6 +1787,11 @@ async function refresh() {
 let fresh = false; // set by start(), which has just loaded the state
 let shownHash = null;
 function route() {
+	// An invite link opened in a tab that already shows the admin changes only the hash.
+	const invite = takeInvite();
+	if (invite) return renderInvite(invite);
+	const entry = takeEntry();
+	if (entry) return enterAsOwner(entry);
 	const m = location.hash.match(/^#album\/(\d+)$/);
 	const folder = location.hash.match(/^#folder\/(\d+)$/);
 	const justLoaded = fresh;
@@ -1647,4 +1825,8 @@ async function start() {
 	route();
 }
 
-start();
+const invite = takeInvite();
+const entry = invite ? null : takeEntry();
+if (invite) renderInvite(invite);
+else if (entry) enterAsOwner(entry);
+else start();

@@ -13,6 +13,8 @@
   Cache-Control: no-cache
 /admin.js
   Cache-Control: no-cache
+/owner.js
+  Cache-Control: no-cache
 /style.css
   Cache-Control: no-cache
 
@@ -22,3 +24,9 @@
 
 /admin*
   X-Robots-Tag: noindex
+
+# The owner panel of a site with several clients (README, "Owner panel"). The address of a client's gallery
+# must not reach other sites from here, nor the panel's own address from a link in it.
+/owner*
+  X-Robots-Tag: noindex
+  Referrer-Policy: no-referrer

@@ -84,14 +84,17 @@ function fadeIn(root) {
 	});
 }
 
-// Returns the page data, { locked } or { expired } for a closed private folder, null when the page does not
-// exist, or { failed: true } when it could not be loaded: no connection, a server error, or the server busy.
+// Returns the page data, { locked } or { expired } for a closed private folder, { paused } for a gallery that
+// is closed for now, null when the page does not exist, or { failed: true } when it could not be loaded: no
+// connection, a server error, or the server busy.
 // Only a real "not found" may say the link is not valid: a link that works must not look broken on a bad day.
 async function load(url) {
 	try {
 		const res = await fetch(url, { headers: { accept: 'application/json' } });
 		if (res.status === 404) return null;
-		if (!res.ok && res.status !== 401 && res.status !== 410) return { failed: true };
+		// 503 with { paused: true }: the site owner paused or closed this gallery. Any other 503 is a busy server.
+		const paused = res.status === 503 && (await res.clone().json().catch(() => null))?.paused;
+		if (!res.ok && res.status !== 401 && res.status !== 410 && !paused) return { failed: true };
 		const data = await res.json();
 		if (data.photographer) photographer = data.photographer;
 		if (data.repo) repo = data.repo;
@@ -129,6 +132,17 @@ function renderFailed() {
 		app.innerHTML = '';
 		route().catch(renderFailed);
 	};
+}
+
+// The same page for every address of a paused gallery, whether the link exists or not.
+function renderPaused() {
+	document.title = photographer || 'Closed for now';
+	if (!document.querySelector('meta[name="robots"]')) noindex();
+	app.innerHTML = `
+		<main class="notice">
+			<h1>${esc(photographer || 'Gallery')}</h1>
+			<p>This gallery is closed for now.</p>
+		</main>`;
 }
 
 function renderExpired() {
@@ -868,12 +882,14 @@ async function route() {
 	if (path === '/') {
 		const data = await load('/api/home');
 		if (data?.failed) return renderFailed();
+		if (data?.paused) return renderPaused();
 		return data ? renderCollection(data) : renderNotFound();
 	}
 	if ((m = path.match(/^\/f\/([A-Za-z0-9]{12})$/))) {
 		if (!document.querySelector('meta[name="robots"]')) noindex();
 		const data = await load(`/api/f/${m[1]}`);
 		if (data?.failed) return renderFailed();
+		if (data?.paused) return renderPaused();
 		if (data?.locked) return renderLocked(m[1]);
 		if (data?.expired) return renderExpired();
 		return data ? renderCollection(data, m[1]) : renderNotFound();
@@ -882,6 +898,7 @@ async function route() {
 		if (!document.querySelector('meta[name="robots"]')) noindex();
 		const data = await load(`/api/album/${m[2]}?f=${m[1]}`);
 		if (data?.failed) return renderFailed();
+		if (data?.paused) return renderPaused();
 		if (data?.locked) return renderLocked(m[1]);
 		if (data?.expired) return renderExpired();
 		return data ? renderAlbum(data, m[1]) : renderNotFound();
@@ -889,6 +906,7 @@ async function route() {
 	if ((m = path.match(/^\/a\/([a-z0-9-]+)$/))) {
 		const data = await load(`/api/album/${m[1]}`);
 		if (data?.failed) return renderFailed();
+		if (data?.paused) return renderPaused();
 		return data ? renderAlbum(data) : renderNotFound();
 	}
 	renderNotFound();

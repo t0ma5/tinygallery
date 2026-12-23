@@ -1,18 +1,20 @@
 import {
 	json, fail, notFound, randomToken, slugify,
-	passwordMatches, sessionCookie, clearCookie, isAdmin,
+	passwordMatches, sessionCookie, clearCookie, isAdmin, sessionKind, entryCookie, published,
+	sha256Hex, hashAdminPassword, adminPasswordMatches,
 	hashFolderPassword, folderPasswordMatches, folderCookie, tooManyAttempts, recordFailedAttempt,
 } from '../../lib/util.js';
 
 import { homeData, homeCoverPhotos, folderData, albumData, openFolder, siteName, imgBase, ALBUM_SQL, ALBUM_ORDER } from '../../lib/data.js';
 import { billingConfig, billingMonths, dayOf } from '../../lib/billing.js';
+import { withClient } from '../../lib/clients.js';
 import { TRASH_DAYS, trashPhotoStatements, trashAlbumStatements, restore, purge, filesOf } from '../../lib/trash.js';
 
 const MB = 1024 * 1024;
 const MAX_FAVORITES = 20000; // per folder, from all visitors together
 const MAX_CLIENT_FAVORITES = 1000; // per visitor in one folder
 
-export async function onRequest({ request, env, params, waitUntil }) {
+export const onRequest = withClient(async ({ request, env, params, waitUntil }) => {
 	const path = (params.path || []).join('/');
 	try {
 		if (path.startsWith('admin/')) return await admin(path.slice(6), request, env, waitUntil);
@@ -22,13 +24,13 @@ export async function onRequest({ request, env, params, waitUntil }) {
 		if (m && m[2] === 'favorites') return await favorites(request, env, m[1]);
 		if (request.method !== 'GET') return fail('Method not allowed', 405);
 
-		if (path === 'home') return json(await homeData(env));
+		if (path === 'home') return page(await homeData(env));
 		m = path.match(/^f\/([A-Za-z0-9]{12})$/);
 		if (m) {
 			// The admin may preview folders behind a password or past their expiry date; their visits are not counted.
 			const admin = await isAdmin(request, env);
 			const data = await folderData(env, request, m[1], admin);
-			if (data && !data.locked && !data.expired && !admin) {
+			if (data && !data.locked && !data.expired && !data.paused && !admin) {
 				count(waitUntil, env, [['UPDATE folders SET views = views + 1, last_viewed_at = CURRENT_TIMESTAMP WHERE token = ?', m[1]]]);
 			}
 			return page(data);
@@ -39,7 +41,7 @@ export async function onRequest({ request, env, params, waitUntil }) {
 			// The admin may preview hidden albums, folder albums without a link and albums of locked folders.
 			const admin = await isAdmin(request, env);
 			const data = await albumData(env, request, m[1], token, admin);
-			if (data && !data.locked && !data.expired && !admin) {
+			if (data && !data.locked && !data.expired && !data.paused && !admin) {
 				const counts = [['UPDATE albums SET views = views + 1 WHERE slug = ?', m[1]]];
 				// An album opened straight from a folder link also counts as opening the folder.
 				if (data.back !== '/') counts.push(['UPDATE folders SET last_viewed_at = CURRENT_TIMESTAMP WHERE token = ?', token]);
@@ -52,11 +54,13 @@ export async function onRequest({ request, env, params, waitUntil }) {
 		console.error(e);
 		return fail('Server error', 500);
 	}
-}
+});
 
 // Locked and expired folders answer with their own status, so the page can ask for the password or explain.
+// A paused gallery (owner panel) answers 503 with only its name, on every public address alike.
 function page(data) {
 	if (!data) return notFound();
+	if (data.paused) return pausedAnswer(data.photographer);
 	if (data.locked) return json(data, 401);
 	if (data.expired) return json(data, 410);
 	return json(data);
@@ -67,11 +71,14 @@ function count(waitUntil, env, updates) {
 	waitUntil(env.DB.batch(updates.map(([sql, value]) => env.DB.prepare(sql).bind(value))));
 }
 
+const pausedAnswer = photographer => json({ paused: true, ...(photographer ? { photographer } : {}) }, 503);
+
 /* Private folder visitors */
 
 async function unlockFolder(request, env, token) {
 	const open = await openFolder(env, request, token);
 	if (!open) return notFound();
+	if (open.paused) return pausedAnswer();
 	if (open.status === 'expired') return json({ expired: true }, 410);
 	// Counted per folder and IP: guests on one venue wifi or mobile network share an IP, and typos in one
 	// folder should not lock them out of the others.
@@ -98,6 +105,7 @@ async function folderPasswordOk(stored, password) {
 async function favorites(request, env, token) {
 	const open = await openFolder(env, request, token);
 	if (!open) return notFound();
+	if (open.paused) return pausedAnswer();
 	if (open.status !== 'ok') return fail('Not available', open.status === 'locked' ? 401 : 410);
 	const folderId = open.folder.id;
 	const validClient = c => typeof c === 'string' && /^[A-Za-z0-9]{16}$/.test(c);
@@ -148,7 +156,13 @@ async function admin(path, request, env, waitUntil) {
 	const method = request.method;
 	if (path === 'login' && method === 'POST') return login(request, env);
 	if (path === 'logout' && method === 'POST') return json({ ok: true }, 200, { 'set-cookie': clearCookie });
-	if (!(await isAdmin(request, env))) return fail('Not logged in', 401);
+	// Only with several clients (lib/clients.js): the invite link is how a client gets, or resets, their password.
+	if (path === 'invite' && method === 'POST') return env.CLIENT_ID ? useInvite(request, env) : notFound();
+	// Only with an owner panel: how the site owner gets into this client's admin ("Open as client").
+	if (path === 'owner-entry' && method === 'POST') return env.OWNED ? ownerEntry(request, env) : notFound();
+	// 'admin', or 'owner' for the site owner who came in from the owner panel.
+	const who = await sessionKind(request, env);
+	if (!who) return fail('Not logged in', 401);
 	// Cross-site forms cannot send custom headers, so this blocks CSRF on top of SameSite cookies.
 	if (method !== 'GET' && request.headers.get('x-admin') !== '1') return fail('Bad request', 400);
 
@@ -161,7 +175,7 @@ async function admin(path, request, env, waitUntil) {
 		// The admin page loading is the moment to clear trash older than 7 days (no scheduled jobs on Pages).
 		// Done before the state is read, so the answer already says the storage needs a recount.
 		await purge(env).catch(e => console.error(e));
-		return state(env);
+		return state(env, who);
 	}
 	// Up to 5 home cover photos; the home page shows one of them at random on each visit.
 	if (res === 'home-covers' && method === 'PUT') {
@@ -172,6 +186,11 @@ async function admin(path, request, env, waitUntil) {
 	}
 	if (res === 'storage' && method === 'POST') return recountStorage(request, env);
 	if (res === 'billing' && method === 'GET') return billing(env);
+	if (res === 'password' && method === 'PUT' && env.CLIENT_ID) {
+		// The password is the client's: the site owner resets it with an invite, in the open, not from inside.
+		if (who === 'owner') return fail('The site owner cannot change the client\'s password here. Send an invite link instead.', 403);
+		return changePassword(request, env);
+	}
 	// A new session epoch makes every admin cookie invalid, on all devices.
 	if (res === 'logout-all' && method === 'POST') {
 		await setSetting(env, 'session_epoch', randomToken(12));
@@ -237,6 +256,7 @@ function setSetting(env, key, value) {
 }
 
 async function login(request, env) {
+	if (env.CLIENT_ID) return clientLogin(request, env);
 	if (!env.ADMIN_PASSWORD) return fail('The admin password is not set on the server yet.', 503);
 	const ip = request.headers.get('cf-connecting-ip') || 'local';
 	if (await tooManyAttempts(env, ip)) return fail('Too many attempts. Try again in 15 minutes.', 429);
@@ -248,7 +268,128 @@ async function login(request, env) {
 	return json({ ok: true }, 200, { 'set-cookie': await sessionCookie(env) });
 }
 
-async function state(env) {
+/* Several clients: each one's admin password is in its own database, set through an invite link.
+
+settings 'admin_password' is the hash (see lib/util.js); 'invite' is JSON { hash, expires }: the SHA-256 (hex)
+of the invite token and when it stops working (ms), written by scripts/invite.mjs. The token itself is only in
+the link. Neither is ever sent to the browser. */
+
+const PASSWORD_RULE = 'Password must be 12 to 200 characters';
+// Not trimmed, unlike folder passwords: the client types this one, nobody pastes it from a message.
+const validPassword = p => typeof p === 'string' && p.length >= 12 && p.length <= 200;
+
+const UPSERT = 'ON CONFLICT(key) DO UPDATE SET value = excluded.value';
+
+const CLOSED = 'This gallery is closed. Contact the site owner.';
+
+async function clientLogin(request, env) {
+	const ip = request.headers.get('cf-connecting-ip') || 'local';
+	if (await tooManyAttempts(env, ip)) return fail('Too many attempts. Try again in 15 minutes.', 429);
+	const body = await request.json().catch(() => ({}));
+	// One read for the hash and the session epoch the cookie needs.
+	const { results } = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('admin_password', 'session_epoch', 'owner')").all();
+	const setting = k => results.find(r => r.key === k)?.value;
+	if (published(env, setting('owner')).status === 'closed') return fail(CLOSED, 403);
+	if (!setting('admin_password')) return fail('No password has been chosen yet. Open the invite link you were sent to choose one.', 403);
+	if (!(await adminPasswordMatches(env, setting('admin_password'), body.password))) {
+		await recordFailedAttempt(env, ip);
+		return fail('Wrong password', 401);
+	}
+	// For the owner panel's list. Only real logins of the client: the site owner's entry does not count.
+	if (env.OWNED) await setSetting(env, 'last_login', String(Date.now()));
+	return json({ ok: true }, 200, { 'set-cookie': await sessionCookie(env, setting('session_epoch') || '0') });
+}
+
+// POST invite { token, password }: sets the admin password and logs in. Needs no session (it is also the way
+// back in after a forgotten password), so it has its own attempts limit and asks for the x-admin header.
+// A wrong, used and expired link all get the same answer.
+async function useInvite(request, env) {
+	if (request.headers.get('x-admin') !== '1') return fail('Bad request', 400);
+	const ip = `invite:${request.headers.get('cf-connecting-ip') || 'local'}`;
+	if (await tooManyAttempts(env, ip)) return fail('Too many attempts. Try again in 15 minutes.', 429);
+	const { token, password } = await request.json().catch(() => ({}));
+	if (!validPassword(password)) return fail(PASSWORD_RULE);
+	const refused = async () => {
+		await recordFailedAttempt(env, ip);
+		return fail('This invite link does not work any more. Ask for a new one.', 403);
+	};
+	if (typeof token !== 'string' || !/^[A-Za-z0-9]{32}$/.test(token)) return refused();
+
+	// Checked here first, so a wrong link costs no password hashing; the batch below checks again.
+	const { results } = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('invite', 'owner')").all();
+	const read = k => results.find(r => r.key === k)?.value;
+	// A closed gallery has no logins, and an invite would be one.
+	if (published(env, read('owner')).status === 'closed') return fail(CLOSED, 403);
+	let invite = null;
+	try { invite = JSON.parse(read('invite')); } catch {}
+	const tokenHash = await sha256Hex(token);
+	const now = Date.now();
+	if (!invite || invite.hash !== tokenHash || !(invite.expires > now)) return refused();
+
+	// One batch: the password and a new session epoch (which logs out every device) are written only while the
+	// invite is still there, and the last statement removes it. Of two requests with the same link at the same
+	// moment, the second finds no invite and writes nothing.
+	const hash = await hashAdminPassword(env, password);
+	const epoch = randomToken(12);
+	const valid = "key = 'invite' AND json_extract(value, '$.hash') = ?2 AND json_extract(value, '$.expires') > ?3";
+	const done = await env.DB.batch([
+		env.DB.prepare(`INSERT INTO settings (key, value) SELECT 'admin_password', ?1 WHERE EXISTS (SELECT 1 FROM settings WHERE ${valid}) ${UPSERT}`)
+			.bind(hash, tokenHash, now),
+		env.DB.prepare(`INSERT INTO settings (key, value) SELECT 'session_epoch', ?1 WHERE EXISTS (SELECT 1 FROM settings WHERE ${valid}) ${UPSERT}`)
+			.bind(epoch, tokenHash, now),
+		env.DB.prepare(`INSERT INTO settings (key, value) SELECT 'last_login', ?1 WHERE EXISTS (SELECT 1 FROM settings WHERE ${valid}) ${UPSERT}`)
+			.bind(String(now), tokenHash, now),
+		env.DB.prepare("DELETE FROM settings WHERE key = 'invite' AND json_extract(value, '$.hash') = ?1 AND json_extract(value, '$.expires') > ?2")
+			.bind(tokenHash, now),
+	]);
+	if (!done[3].meta.changes) return refused();
+	return json({ ok: true }, 200, { 'set-cookie': await sessionCookie(env, epoch) });
+}
+
+// PUT password { current, password }: the new session epoch logs out every other device; this one gets a new
+// cookie. A wrong current password counts like a wrong login: a session left open on a shared computer must
+// not be a way to try passwords without limit.
+async function changePassword(request, env) {
+	const ip = request.headers.get('cf-connecting-ip') || 'local';
+	if (await tooManyAttempts(env, ip)) return fail('Too many attempts. Try again in 15 minutes.', 429);
+	const { current, password } = await request.json().catch(() => ({}));
+	if (!validPassword(password)) return fail(PASSWORD_RULE);
+	const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'admin_password'").first();
+	// 403, not 401: the admin page takes a 401 as "logged out".
+	if (!(await adminPasswordMatches(env, row?.value, current))) {
+		await recordFailedAttempt(env, ip);
+		return fail('The current password is wrong', 403);
+	}
+	const epoch = randomToken(12);
+	await env.DB.batch([
+		env.DB.prepare(`INSERT INTO settings (key, value) VALUES ('admin_password', ?) ${UPSERT}`).bind(await hashAdminPassword(env, password)),
+		env.DB.prepare(`INSERT INTO settings (key, value) VALUES ('session_epoch', ?) ${UPSERT}`).bind(epoch),
+	]);
+	return json({ ok: true }, 200, { 'set-cookie': await sessionCookie(env, epoch) });
+}
+
+// POST owner-entry { token }: the one-time token the owner panel made (only its hash is here, for 60 seconds)
+// for a session marked as the site owner's, 2 hours long. Works for a paused or closed gallery too. Removing
+// the token and answering are one statement's result, so of two requests with the same token one gets in.
+async function ownerEntry(request, env) {
+	if (request.headers.get('x-admin') !== '1') return fail('Bad request', 400);
+	const ip = `entry:${request.headers.get('cf-connecting-ip') || 'local'}`;
+	if (await tooManyAttempts(env, ip)) return fail('Too many attempts. Try again in 15 minutes.', 429);
+	const { token } = await request.json().catch(() => ({}));
+	const valid = typeof token === 'string' && /^[A-Za-z0-9]{32}$/.test(token);
+	const [used, epoch] = valid ? await env.DB.batch([
+		env.DB.prepare("DELETE FROM settings WHERE key = 'owner_entry' AND json_extract(value, '$.hash') = ?1 AND json_extract(value, '$.expires') > ?2")
+			.bind(await sha256Hex(token), Date.now()),
+		env.DB.prepare("SELECT value FROM settings WHERE key = 'session_epoch'"),
+	]) : [];
+	if (!used?.meta.changes) {
+		await recordFailedAttempt(env, ip);
+		return fail('This link does not work any more. Open the client from the owner panel again.', 403);
+	}
+	return json({ ok: true }, 200, { 'set-cookie': await entryCookie(env, epoch.results[0]?.value || '0') });
+}
+
+async function state(env, who) {
 	const [folders, albums, settings, photoCount, trash] = await Promise.all([
 		// Never send password hashes to the browser, only whether one is set. cover_key: the chosen cover while
 		// it is still in one of the folder's albums (same rule as the public page).
@@ -258,7 +399,7 @@ async function state(env) {
 				(SELECT COUNT(DISTINCT photo_id) FROM favorites v WHERE v.folder_id = f.id) AS favorites
 			FROM folders f ORDER BY f.id DESC`).all(),
 		env.DB.prepare(ALBUM_SQL + ALBUM_ORDER).all(),
-		env.DB.prepare(`SELECT key, value FROM settings WHERE key IN ('storage', 'strip_gps', 'watermark')`).all(),
+		env.DB.prepare(`SELECT key, value FROM settings WHERE key IN ('storage', 'strip_gps', 'watermark', 'owner')`).all(),
 		env.DB.prepare('SELECT COALESCE(SUM(photo_count), 0) AS n FROM albums').first(),
 		// Newest first, with the first photo for a thumbnail and the number of photos (not the whole rows).
 		env.DB.prepare(`SELECT id, kind, title, deleted_at, json_extract(keys, '$[0]') AS key, json_array_length(keys) AS photos
@@ -266,6 +407,7 @@ async function state(env) {
 	]);
 	const setting = k => settings.results.find(r => r.key === k)?.value;
 	const storage = setting('storage') ? JSON.parse(setting('storage')) : null;
+	const owned = published(env, setting('owner'));
 	return json({
 		photographer: await siteName(env),
 		img: imgBase(env),
@@ -273,7 +415,14 @@ async function state(env) {
 		// Not counted yet today, or files were removed since: the admin page then recounts, so each day has its
 		// size for the billing.
 		storageStale: storageIsStale(env, storage),
-		billing: Boolean(billingConfig(env)),
+		billing: Boolean(billingConfig(env, owned)),
+		// From the owner panel, when there is one: 'paused' (no visitors, no uploads) and the storage limit in bytes.
+		status: owned.status,
+		limit: owned.limit,
+		// The site owner looking in, not the client.
+		asOwner: who === 'owner',
+		// With several clients the password is the client's own and the admin page offers to change it.
+		ownPassword: Boolean(env.CLIENT_ID),
 		photoCount: photoCount.n,
 		// Chosen home covers that are still in public albums, with keys so the picker can always show them.
 		homeCovers: await homeCoverPhotos(env),
@@ -385,16 +534,27 @@ async function recountStorage(request, env) {
 	return json({ bytes: storage.bytes, checked: storage.checked, leftover, removed: remove.length });
 }
 
-// GET billing: one row per month, newest first (see lib/billing.js). Only when BILLING is set in wrangler.toml.
+// GET billing: one row per month, newest first (see lib/billing.js). Only when BILLING is set in wrangler.toml,
+// or the owner panel set prices. A finished month the owner panel has made a bill for shows that bill's figures,
+// which never change afterwards, and whether it is paid; the other months are worked out here.
 async function billing(env) {
-	const config = billingConfig(env);
+	const [own, days] = await env.DB.batch([
+		env.DB.prepare("SELECT value FROM settings WHERE key = 'owner'"),
+		env.DB.prepare('SELECT day, bytes, closing FROM storage_days ORDER BY day'),
+	]);
+	const owned = published(env, own.results[0]?.value);
+	const config = billingConfig(env, owned);
 	if (!config) return notFound();
-	const { results } = await env.DB.prepare('SELECT day, bytes, closing FROM storage_days ORDER BY day').all();
-	return json({
-		vat: config.vat,
-		timezone: config.timezone,
-		months: billingMonths(config, results, dayOf(env)),
+	const bills = new Map((owned.bills || []).map(b => [b.month, b]));
+	const months = billingMonths(config, days.results, dayOf(env)).map(m => {
+		const b = m.current ? null : bills.get(m.month);
+		if (!b) return m;
+		return {
+			...m, gb: b.gb, per_gb: b.per_gb, vat: b.vat, net: b.net, tax: b.tax, total: b.total, paid: Boolean(b.paid),
+			peak: { bytes: b.peak_bytes, day: m.peak?.day ?? null, carried: m.peak ? m.peak.carried : true },
+		};
 	});
+	return json({ vat: config.vat, timezone: config.timezone, months });
 }
 
 function cleanTitle(v) {
@@ -564,6 +724,20 @@ const SAVE_BATCH = 15;
 
 const MAX_SIZE = { t: 4 * MB, d: 15 * MB, o: 80 * MB };
 
+/* Storage limit and pause, from the owner panel (lib/util.js, published). The limit is on the counted storage:
+   photos in albums and in the trash. A size that was never counted limits nothing. */
+
+const UPLOADS_OFF = 'This gallery is paused: uploads are off. Contact the site owner.';
+const LIMIT_REACHED = 'The storage limit is reached. Delete photos and empty the trash to free space, or ask the site owner for more.';
+
+// Bytes that still fit under the limit (Infinity without one). storage: the 'storage' setting as stored.
+function roomLeft(owned, storage) {
+	if (!owned.limit) return Infinity;
+	let counted = null;
+	try { counted = JSON.parse(storage); } catch {}
+	return counted?.checked ? owned.limit - counted.bytes : Infinity;
+}
+
 // Raster photo formats only: an SVG "image" can carry script, and /img serves files from this site's address.
 const PHOTO_TYPES = /^image\/(jpeg|png|webp|avif|gif|heic|heif)$/;
 
@@ -572,8 +746,14 @@ const cleanHash = v => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : 
 
 async function putFile(request, env, key, size) {
 	if (!/^[A-Za-z0-9]{20}$/.test(key || '') || !(size in MAX_SIZE)) return notFound();
-	// Never overwrite the files of a photo that is already in an album.
-	if (await env.DB.prepare('SELECT 1 FROM photos WHERE key = ?').bind(key).first()) return fail('Key already used', 409);
+	// Never overwrite the files of a photo that is already in an album. The same read tells whether the owner
+	// panel paused the gallery or the storage is full (see savePhotos, which decides photo by photo).
+	const r = await env.DB.prepare(`SELECT (SELECT 1 FROM photos WHERE key = ?) AS used,
+		(SELECT value FROM settings WHERE key = 'owner') AS owner, (SELECT value FROM settings WHERE key = 'storage') AS storage`).bind(key).first();
+	if (r.used) return fail('Key already used', 409);
+	const owned = published(env, r.owner);
+	if (owned.status !== 'active') return json({ error: UPLOADS_OFF, paused: true }, 403);
+	if (roomLeft(owned, r.storage) <= 0) return json({ error: LIMIT_REACHED, limit: true }, 507);
 	const type = request.headers.get('content-type') || '';
 	const length = Number(request.headers.get('content-length'));
 	if (!PHOTO_TYPES.test(type)) return fail('Send a photo (JPEG, PNG, WebP, AVIF, GIF or HEIC)');
@@ -615,14 +795,20 @@ async function savePhotos(request, env, albumId) {
 	const marks = a => a.map(() => '?').join(', ');
 	// Also the keys of these photos that are in the trash: a save repeated after its photo was deleted must not
 	// add the photo a second time (the trash item would later remove the files under it).
-	const [album, existing, trashed] = await env.DB.batch([
+	const [album, existing, trashed, settings] = await env.DB.batch([
 		env.DB.prepare('SELECT 1 AS ok FROM albums WHERE id = ?').bind(albumId),
 		env.DB.prepare(`SELECT id, album_id, key, name, w, h, taken_at, hash FROM photos WHERE key IN (${marks(keys)})`
 			+ (hashes.length ? ` OR (album_id = ? AND hash IN (${marks(hashes)}))` : ''))
 			.bind(...keys, ...(hashes.length ? [albumId, ...hashes] : [])),
 		env.DB.prepare(`SELECT j.value AS key FROM trash t, json_each(t.keys) j WHERE j.value IN (${marks(keys)})`).bind(...keys),
+		// In this batch, not a call of its own: the save is at the plan's call limit already.
+		env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('owner', 'storage')"),
 	]);
 	if (!album.results.length) return notFound();
+	const stored = k => settings.results.find(r => r.key === k)?.value;
+	const owned = published(env, stored('owner'));
+	if (owned.status !== 'active') return json({ error: UPLOADS_OFF, paused: true }, 403);
+	let room = roomLeft(owned, stored('storage'));
 	const sameAlbum = r => Number(r.album_id) === Number(albumId);
 	const byKey = new Map(existing.results.map(r => [r.key, r]));
 	const inTrash = new Set(trashed.results.map(r => r.key));
@@ -653,14 +839,25 @@ async function savePhotos(request, env, albumId) {
 	const heads = await Promise.all(toCheck.map(i => Promise.all(filesOf(items[i].key).map(f => env.PHOTOS.head(f)))));
 	const adds = [];
 	let addedBytes = 0;
+	// With a storage limit: photos are taken in the order sent while they fit. From the first one that does not,
+	// the rest are refused and their files removed, so the album gets no gaps in the order chosen.
+	let full = false;
 	toCheck.forEach((i, n) => {
 		if (heads[n].some(x => !x)) {
 			results[i] = { key: items[i].key, error: 'Upload incomplete, try again' };
 			remove.push(...filesOf(items[i].key));
-		} else {
-			adds.push({ i, name: heads[n][2].customMetadata?.name || 'photo.jpg' });
-			addedBytes += heads[n].reduce((sum, h) => sum + h.size, 0);
+			return;
 		}
+		const size = heads[n].reduce((sum, h) => sum + h.size, 0);
+		if (full || size > room) {
+			full = true;
+			results[i] = { key: items[i].key, error: LIMIT_REACHED, limit: true };
+			remove.push(...filesOf(items[i].key));
+			return;
+		}
+		room -= size;
+		adds.push({ i, name: heads[n][2].customMetadata?.name || 'photo.jpg' });
+		addedBytes += size;
 	});
 
 	if (adds.length) {

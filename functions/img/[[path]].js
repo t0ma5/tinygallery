@@ -1,9 +1,10 @@
 import { downloadsAllowed } from '../../lib/data.js';
 import { isAdmin } from '../../lib/util.js';
+import { withClient } from '../../lib/clients.js';
 
 // /img/<key>/<t|d|o>  thumb, display or original. Add ?dl to download the original.
 // Keys are 20 random characters, so a photo can only be found through a page that lists it.
-export async function onRequestGet({ params, request, env, waitUntil }) {
+export const onRequestGet = withClient(async ({ params, request, env, waitUntil }) => {
 	const [key, size] = params.path || [];
 	if (!/^[A-Za-z0-9]{20}$/.test(key || '') || !['t', 'd', 'o'].includes(size)) {
 		return new Response('Not found', { status: 404 });
@@ -54,6 +55,6 @@ export async function onRequestGet({ params, request, env, waitUntil }) {
 	const response = new Response(obj.body, { headers });
 	if (request.method === 'GET' && !download) waitUntil(cache.put(request, response.clone()));
 	return response;
-}
+});
 
 export const onRequestHead = onRequestGet;

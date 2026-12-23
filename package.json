@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "npx wrangler pages dev public --port 8788 --ip 127.0.0.1",
     "test": "node scripts/test.mjs",
+    "test:multi": "node scripts/test-multi.mjs",
     "setup": "node scripts/setup.mjs"
   }
 }
