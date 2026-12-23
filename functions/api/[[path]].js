@@ -6,7 +6,7 @@ import {
 
 import { homeData, homeCoverPhotos, folderData, albumData, openFolder, siteName, imgBase, ALBUM_SQL, ALBUM_ORDER } from '../../lib/data.js';
 import { billingConfig, billingMonths, dayOf } from '../../lib/billing.js';
-import { TRASH_DAYS, trashPhotoStatements, trashAlbumStatements, runBatches, selectIn, restore, purge, trashKeys, filesOf } from '../../lib/trash.js';
+import { TRASH_DAYS, trashPhotoStatements, trashAlbumStatements, restore, purge, filesOf } from '../../lib/trash.js';
 
 const MB = 1024 * 1024;
 const MAX_FAVORITES = 20000; // per folder, from all visitors together
@@ -131,7 +131,10 @@ async function favorites(request, env, token) {
 		await env.DB.batch([
 			env.DB.prepare('INSERT OR IGNORE INTO favorites (folder_id, photo_id, client, name) VALUES (?, ?, ?, ?)')
 				.bind(folderId, photo.id, client, who),
-			env.DB.prepare('UPDATE favorites SET name = ? WHERE folder_id = ? AND client = ? AND ? IS NOT NULL').bind(who, folderId, client, who),
+			// The visitor's name on all their picks in this folder. Only rows that have another name are written:
+			// without that, every pick rewrote all the earlier ones (300 picks were 45,000 row writes).
+			env.DB.prepare('UPDATE favorites SET name = ?1 WHERE folder_id = ?2 AND client = ?3 AND ?1 IS NOT NULL AND name IS NOT ?1')
+				.bind(who, folderId, client),
 		]);
 	} else {
 		await env.DB.prepare('DELETE FROM favorites WHERE folder_id = ? AND photo_id = ? AND client = ?').bind(folderId, photo.id, client).run();
@@ -156,7 +159,8 @@ async function admin(path, request, env, waitUntil) {
 
 	if (res === 'state' && method === 'GET') {
 		// The admin page loading is the moment to clear trash older than 7 days (no scheduled jobs on Pages).
-		waitUntil(purge(env).catch(e => console.error(e)));
+		// Done before the state is read, so the answer already says the storage needs a recount.
+		await purge(env).catch(e => console.error(e));
 		return state(env);
 	}
 	// Up to 5 home cover photos; the home page shows one of them at random on each visit.
@@ -166,7 +170,7 @@ async function admin(path, request, env, waitUntil) {
 		await setSetting(env, 'home_covers', JSON.stringify([...new Set(ids.map(Number).filter(Boolean))]));
 		return json({ ok: true });
 	}
-	if (res === 'storage' && method === 'POST') return recountStorage(env);
+	if (res === 'storage' && method === 'POST') return recountStorage(request, env);
 	if (res === 'billing' && method === 'GET') return billing(env);
 	// A new session epoch makes every admin cookie invalid, on all devices.
 	if (res === 'logout-all' && method === 'POST') {
@@ -201,11 +205,9 @@ async function admin(path, request, env, waitUntil) {
 			const error = await restore(env, id);
 			return error ? fail(error, 409) : json({ ok: true });
 		}
-		if (id && !sub && method === 'DELETE') return json({ removed: await purge(env, { ids: [id] }) });
-		if (!rawId && method === 'DELETE') {
-			const { results } = await env.DB.prepare('SELECT id FROM trash').all();
-			return json({ removed: results.length ? await purge(env, { ids: results.map(r => r.id) }) : 0 });
-		}
+		if (id && !sub && method === 'DELETE') return json(await purge(env, { ids: [id] }));
+		// Empty the trash: one part per request when it is big; the admin page asks again while "left" is not 0.
+		if (!rawId && method === 'DELETE') return json(await purge(env, { ids: 'all' }));
 	}
 
 	if (res === 'albums') {
@@ -263,12 +265,14 @@ async function state(env) {
 			FROM trash ORDER BY deleted_at DESC, id DESC`).all(),
 	]);
 	const setting = k => settings.results.find(r => r.key === k)?.value;
+	const storage = setting('storage') ? JSON.parse(setting('storage')) : null;
 	return json({
 		photographer: await siteName(env),
 		img: imgBase(env),
-		storage: setting('storage') ? JSON.parse(setting('storage')) : null,
-		// Not counted yet today: the admin page then recounts once, so each day has its size for the billing.
-		storageStale: !setting('storage') || dayOf(env, JSON.parse(setting('storage')).checked) !== dayOf(env),
+		storage: storage?.checked ? { bytes: storage.bytes, checked: storage.checked } : null,
+		// Not counted yet today, or files were removed since: the admin page then recounts, so each day has its
+		// size for the billing.
+		storageStale: storageIsStale(env, storage),
 		billing: Boolean(billingConfig(env)),
 		photoCount: photoCount.n,
 		// Chosen home covers that are still in public albums, with keys so the picker can always show them.
@@ -284,46 +288,108 @@ async function state(env) {
 	});
 }
 
-// Storage use is counted on request only: listing the bucket is a paid (Class A) operation, 1 per 1,000 files.
-// The same pass removes files of uploads that never finished (tab closed, connection lost): files whose key
-// is not in the database and that are over a day old, so uploads running right now are left alone.
-async function recountStorage(env) {
-	const { results } = await env.DB.prepare('SELECT key FROM photos').all();
-	const known = new Set([...results.map(r => r.key), ...(await trashKeys(env))]);
+/* Counted storage
+
+The 'storage' setting is JSON: { bytes, checked, added, purges, stale }.
+- bytes: the size of all photo files that are in an album or in the trash (plus any file in the bucket that is
+  not named like a photo file). Files of uploads that are not saved yet, or never were, are not in it: a save
+  adds its own files, so nothing is counted twice.
+- checked: when the bucket was last counted (0: never).
+- added: every byte saves have added, ever. A recount reads it when it starts and again when it writes, so a
+  save that lands while the bucket is being listed is neither lost nor counted twice.
+- purges: goes up each time trash is removed for good; stale: 1 from then until the next recount, because
+  bytes is too high by the removed files. A stale size is never written to the daily record. */
+
+const NEVER_COUNTED = '{"bytes":0,"checked":0,"added":0,"purges":0,"stale":1}';
+
+// Whether the admin page should recount: never counted, trash removed since the last count, or not counted today.
+const storageIsStale = (env, storage) => !storage?.checked || Boolean(storage.stale) || dayOf(env, storage.checked) !== dayOf(env);
+
+// Writes the counted size into today's row of the daily record, unless it is stale: the day's highest size
+// (a later, lower size the same day does not lower it) and its closing size (the latest one), which the next
+// month starts from. Used after a recount and after each save, in the same batch.
+const recordDayStatement = env => env.DB.prepare(`INSERT INTO storage_days (day, bytes, closing)
+	SELECT ?1, b, b FROM (SELECT json_extract(value, '$.bytes') AS b FROM settings
+		WHERE key = 'storage' AND json_extract(value, '$.checked') > 0 AND COALESCE(json_extract(value, '$.stale'), 0) = 0)
+	WHERE true
+	ON CONFLICT(day) DO UPDATE SET bytes = MAX(bytes, excluded.bytes), closing = excluded.closing`).bind(dayOf(env));
+
+// POST storage: counts the bucket. Listing it is a paid (Class A) operation, 1 per 1,000 files, so it runs once
+// a day from the admin page, after trash was removed, and on Recount. Body, all optional:
+// { ifStale: true } answers the stored size without counting when it is still good (the admin page asks this
+// before an upload); { clean: true } also removes leftover files.
+//
+// Leftovers are files of uploads that never finished (tab closed, connection lost): named like photo files,
+// with a key that is neither in an album nor in the trash, and over a day old, so uploads running right now are
+// left alone. Counting never removes anything: it reports them ({ leftover: { files, bytes } }), and only a
+// second request with clean, sent after the admin confirmed, removes them. That request works the list out
+// again itself. A database that is behind the bucket (restored from a backup, or not imported yet after a
+// move) makes every newer photo look like a leftover, which is why a person has to see the number first.
+//
+// One request can list about 45,000 files (15,000 photos) within the free plan's 50 calls; beyond that the
+// recount fails, the admin page says so, and the size is only kept by the saves.
+async function recountStorage(request, env) {
+	const { ifStale, clean } = await request.json().catch(() => ({}));
+	if (ifStale) {
+		const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'storage'").first();
+		const storage = r ? JSON.parse(r.value) : null;
+		if (!storageIsStale(env, storage)) return json({ bytes: storage.bytes, checked: storage.checked, fresh: true });
+	}
+
+	// One batch, so the keys and the counters are from the same moment: a photo being restored from the trash
+	// at this instant is in one of the two lists, never in neither.
+	const [, before, photos, trashed] = await env.DB.batch([
+		env.DB.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES ('storage', '${NEVER_COUNTED}')`),
+		env.DB.prepare("SELECT value FROM settings WHERE key = 'storage'"),
+		env.DB.prepare('SELECT key FROM photos'),
+		env.DB.prepare('SELECT j.value AS key FROM trash t, json_each(t.keys) j'),
+	]);
+	const start = JSON.parse(before.results[0].value);
+	const known = new Set();
+	for (const r of photos.results) known.add(r.key);
+	for (const r of trashed.results) known.add(r.key);
+
 	const dayAgo = Date.now() - 86400 * 1000;
 	let bytes = 0;
-	const orphans = [];
+	const leftover = { files: 0, bytes: 0 };
+	const remove = [];
 	let cursor;
 	do {
 		const page = await env.PHOTOS.list({ cursor, limit: 1000 });
 		for (const obj of page.objects) {
-			// Only files named like photo files: anything else in the bucket is never touched.
+			// Only files named like photo files can be leftovers: anything else in the bucket is counted and never touched.
 			const m = obj.key.match(/^([A-Za-z0-9]{20})\/[tdo]$/);
-			if (m && !known.has(m[1]) && obj.uploaded.getTime() < dayAgo) orphans.push(obj.key);
-			else bytes += obj.size;
+			if (!m || known.has(m[1])) bytes += obj.size;
+			else if (obj.uploaded.getTime() < dayAgo) {
+				leftover.files++;
+				leftover.bytes += obj.size;
+				if (clean) remove.push(obj.key);
+			}
 		}
 		cursor = page.truncated ? page.cursor : null;
 	} while (cursor);
-	for (let i = 0; i < orphans.length; i += 1000) await env.PHOTOS.delete(orphans.slice(i, i + 1000));
-	const storage = { bytes, checked: Date.now() };
-	await env.DB.batch([
-		env.DB.prepare("INSERT INTO settings (key, value) VALUES ('storage', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-			.bind(JSON.stringify(storage)),
-		recordDayStatement(env).bind(dayOf(env), bytes),
-	]);
-	return json({ ...storage, removed: orphans.length });
-}
+	for (let i = 0; i < remove.length; i += 1000) await env.PHOTOS.delete(remove.slice(i, i + 1000));
 
-// Keeps the highest size of each day, for the monthly billing: a later, lower count the same day does not lower it.
-const recordDayStatement = env => env.DB.prepare(
-	'INSERT INTO storage_days (day, bytes) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)',
-);
+	// The new size is what was listed plus what saves added since the keys were read (their files were not in
+	// "known", so the listing left them out). Trash removed meanwhile keeps the size stale.
+	const [, , after] = await env.DB.batch([
+		env.DB.prepare(`UPDATE settings SET value = json_set(value,
+				'$.bytes', ?1 + COALESCE(json_extract(value, '$.added'), 0) - ?2,
+				'$.checked', ?3,
+				'$.stale', CASE WHEN COALESCE(json_extract(value, '$.purges'), 0) = ?4 THEN 0 ELSE 1 END)
+			WHERE key = 'storage'`).bind(bytes, start.added || 0, Date.now(), start.purges || 0),
+		recordDayStatement(env),
+		env.DB.prepare("SELECT value FROM settings WHERE key = 'storage'"),
+	]);
+	const storage = JSON.parse(after.results[0].value);
+	return json({ bytes: storage.bytes, checked: storage.checked, leftover, removed: remove.length });
+}
 
 // GET billing: one row per month, newest first (see lib/billing.js). Only when BILLING is set in wrangler.toml.
 async function billing(env) {
 	const config = billingConfig(env);
 	if (!config) return notFound();
-	const { results } = await env.DB.prepare('SELECT day, bytes FROM storage_days ORDER BY day').all();
+	const { results } = await env.DB.prepare('SELECT day, bytes, closing FROM storage_days ORDER BY day').all();
 	return json({
 		vat: config.vat,
 		timezone: config.timezone,
@@ -346,15 +412,21 @@ async function folderExists(env, folderId) {
 
 // PUT { ids: [...] } in the new order: albums overall, or the photos of one album.
 // Rows already in their place are not written, so a drag rewrites only the rows between its start and end.
+// One statement for any number of rows: the ids go in as one JSON list, and json_each gives each its position.
 async function setOrder(request, env, table, albumId) {
 	const { ids } = await request.json();
-	if (!Array.isArray(ids) || ids.length > 10000) return fail('Send ids');
-	const where = albumId ? ' AND album_id = ?3' : '';
-	const statements = ids.map((rowId, i) =>
-		env.DB.prepare(`UPDATE ${table} SET sort = ?1 WHERE id = ?2 AND sort != ?1${where}`).bind(i + 1, Number(rowId), ...(albumId ? [albumId] : [])));
-	for (let i = 0; i < statements.length; i += 100) await env.DB.batch(statements.slice(i, i + 100));
+	if (!Array.isArray(ids) || ids.length > 50000) return fail('Send ids');
+	const list = JSON.stringify(ids.map(Number));
+	await env.DB.prepare(`${PLACES} UPDATE ${table} SET sort = j.place + 1 FROM j
+		WHERE ${table}.id = j.id AND ${table}.sort != j.place + 1${albumId ? ' AND album_id = ?2' : ''}`)
+		.bind(list, ...(albumId ? [albumId] : [])).run();
 	return json({ ok: true });
 }
+
+// The ids of a JSON list (?1) with their place in it, starting at 0. MATERIALIZED matters: SQLite then goes
+// through the list once and finds each row by its id. Without it, it reads the whole list again for every row
+// of the table (20,000 photos: 29 seconds instead of 27 ms).
+const PLACES = 'WITH j(id, place) AS MATERIALIZED (SELECT value, key FROM json_each(?1))';
 
 async function createAlbum(request, env) {
 	const body = await request.json();
@@ -426,21 +498,30 @@ async function updateAlbum(request, env, id) {
 
 // Deleted albums go to the trash with their photos; files are removed only when the trash is purged.
 async function deleteAlbum(env, id) {
-	const statements = await trashAlbumStatements(env, id);
-	if (!statements) return notFound();
-	await env.DB.batch(statements);
-	return json({ ok: true });
+	let done;
+	try {
+		done = await env.DB.batch(trashAlbumStatements(env, id));
+	} catch (e) {
+		// A trash item is one database value of at most 2 MB: an album of about 8,000 photos.
+		if (/too big|TOOBIG/i.test(String(e?.message))) {
+			return fail('This album is too big to delete in one go. Delete its photos first (Select photos, Select all, Delete), then the album.', 413);
+		}
+		throw e;
+	}
+	return done[0].meta.changes ? json({ ok: true }) : notFound();
 }
+
+// The admin page sends big selections in parts of this many photos, with progress. Each part is one batch.
+const PHOTOS_PER_REQUEST = 1000;
 
 // POST { ids }: photos to the trash, one item each (from the album editor, one or many at a time).
 async function deletePhotos(request, env) {
 	const ids = await photoIds(request);
 	if (!ids) return fail('Send photo ids');
-	const photos = await selectIn(env, 'SELECT * FROM photos WHERE id IN', ids);
-	if (!photos.length) return notFound();
-	const albums = await selectIn(env, 'SELECT id, slug, title FROM albums WHERE id IN', [...new Set(photos.map(p => p.album_id))]);
-	await runBatches(env, trashPhotoStatements(env, photos, new Map(albums.map(a => [a.id, a]))));
-	return json({ deleted: photos.length });
+	const done = await env.DB.batch(trashPhotoStatements(env, ids));
+	// Counted by the trash items made: that table has no triggers that could add to the number.
+	const deleted = done[0].meta.changes;
+	return deleted ? json({ deleted }) : notFound();
 }
 
 // POST { ids, album_id }: photos to another album, at its end, in the order given.
@@ -451,18 +532,21 @@ async function movePhotos(request, env) {
 	const target = await env.DB.prepare('SELECT id, folder_id FROM albums WHERE id = ?').bind(Number(body.album_id)).first();
 	if (!ids || !target) return fail('Choose photos and an album');
 	const { n } = await env.DB.prepare('SELECT COALESCE(MAX(sort), 0) AS n FROM photos WHERE album_id = ?').bind(target.id).first();
-	const statements = ids.flatMap((pid, i) => [
-		env.DB.prepare('UPDATE albums SET cover_photo_id = NULL WHERE cover_photo_id = ? AND id != ?').bind(pid, target.id),
-		env.DB.prepare('DELETE FROM favorites WHERE photo_id = ? AND folder_id IS NOT ?').bind(pid, target.folder_id),
-		env.DB.prepare('UPDATE photos SET album_id = ?, sort = ? WHERE id = ?').bind(target.id, n + i + 1, pid),
+	const list = JSON.stringify(ids);
+	const these = 'IN (SELECT value FROM json_each(?1))';
+	await env.DB.batch([
+		env.DB.prepare(`UPDATE albums SET cover_photo_id = NULL WHERE cover_photo_id ${these} AND id != ?2`).bind(list, target.id),
+		env.DB.prepare(`DELETE FROM favorites WHERE photo_id ${these} AND folder_id IS NOT ?2`).bind(list, target.folder_id),
+		// Each id's place in the list becomes its place after the album's last photo, so the order sent is kept.
+		env.DB.prepare(`${PLACES} UPDATE photos SET album_id = ?2, sort = ?3 + j.place + 1 FROM j WHERE photos.id = j.id`)
+			.bind(list, target.id, n),
 	]);
-	await runBatches(env, statements, 99);
 	return json({ moved: ids.length });
 }
 
 async function photoIds(request) {
 	const { ids } = await request.json().catch(() => ({}));
-	if (!Array.isArray(ids) || !ids.length || ids.length > 2000) return null;
+	if (!Array.isArray(ids) || !ids.length || ids.length > PHOTOS_PER_REQUEST) return null;
 	const clean = [...new Set(ids.map(Number).filter(n => Number.isInteger(n) && n > 0))];
 	return clean.length ? clean : null;
 }
@@ -473,8 +557,9 @@ async function photoIds(request) {
 // The admin page makes the display and thumb JPEGs in the browser. Per photo that is 3 requests plus a share of
 // one save, instead of a request each to get a key and to save it.
 
-// The free plan allows 50 R2 and D1 calls per request. A save makes 3 R2 checks per photo plus 3 other calls
-// (one read batch, one write batch, one delete), so 15 photos (48 calls) is the most one save can take.
+// The free plan allows 50 R2 and D1 calls per request. A save makes 3 R2 checks per photo plus 4 other calls
+// (the session check, one read batch, one write batch, one delete), so 15 photos (49 calls) is the most one
+// save can take.
 const SAVE_BATCH = 15;
 
 const MAX_SIZE = { t: 4 * MB, d: 15 * MB, o: 80 * MB };
@@ -528,15 +613,19 @@ async function savePhotos(request, env, albumId) {
 	// One read: the album, and rows that already use these keys or have these fingerprints in this album.
 	const hashes = [...new Set(items.map(p => p.hash).filter(Boolean))];
 	const marks = a => a.map(() => '?').join(', ');
-	const [album, existing] = await env.DB.batch([
+	// Also the keys of these photos that are in the trash: a save repeated after its photo was deleted must not
+	// add the photo a second time (the trash item would later remove the files under it).
+	const [album, existing, trashed] = await env.DB.batch([
 		env.DB.prepare('SELECT 1 AS ok FROM albums WHERE id = ?').bind(albumId),
 		env.DB.prepare(`SELECT id, album_id, key, name, w, h, taken_at, hash FROM photos WHERE key IN (${marks(keys)})`
 			+ (hashes.length ? ` OR (album_id = ? AND hash IN (${marks(hashes)}))` : ''))
 			.bind(...keys, ...(hashes.length ? [albumId, ...hashes] : [])),
+		env.DB.prepare(`SELECT j.value AS key FROM trash t, json_each(t.keys) j WHERE j.value IN (${marks(keys)})`).bind(...keys),
 	]);
 	if (!album.results.length) return notFound();
 	const sameAlbum = r => Number(r.album_id) === Number(albumId);
 	const byKey = new Map(existing.results.map(r => [r.key, r]));
+	const inTrash = new Set(trashed.results.map(r => r.key));
 	const inAlbum = new Set(existing.results.filter(r => sameAlbum(r) && r.hash).map(r => r.hash));
 	const row = r => ({ id: r.id, key: r.key, name: r.name, w: r.w, h: r.h, taken_at: r.taken_at, hash: r.hash });
 
@@ -548,6 +637,9 @@ async function savePhotos(request, env, albumId) {
 		if (saved) {
 			// Already saved by an earlier try of this request; a key of another album is never touched (its files are that photo's).
 			results[i] = sameAlbum(saved) ? row(saved) : { key: p.key, error: 'Key already used' };
+		} else if (inTrash.has(p.key)) {
+			// Its files belong to the photo in the trash: left alone, so it can still be restored.
+			results[i] = { key: p.key, error: 'This photo was deleted meanwhile; restore it from the trash' };
 		} else if (p.hash && inAlbum.has(p.hash)) {
 			// Another tab or device added the same file meanwhile (the admin page skips the ones it knows about).
 			results[i] = { key: p.key, duplicate: true };
@@ -573,7 +665,7 @@ async function savePhotos(request, env, albumId) {
 
 	if (adds.length) {
 		// One write batch, in order: each photo goes after the album's last one. The same batch adds the new
-		// files' sizes to the counted storage (once it has been counted) and keeps today's highest size for billing.
+		// files' sizes to the counted storage and writes it into today's row for the billing (see "Counted storage").
 		let done;
 		try {
 			done = await env.DB.batch([
@@ -583,11 +675,10 @@ async function savePhotos(request, env, albumId) {
 						VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), 0) + 1 FROM photos WHERE album_id = ?))`)
 						.bind(albumId, p.key, name, p.w, p.h, p.taken, p.hash, albumId);
 				}),
-				env.DB.prepare(`UPDATE settings SET value = json_set(value, '$.bytes', json_extract(value, '$.bytes') + ?)
+				env.DB.prepare(`UPDATE settings SET value = json_set(value, '$.bytes', json_extract(value, '$.bytes') + ?1,
+						'$.added', COALESCE(json_extract(value, '$.added'), 0) + ?1)
 					WHERE key = 'storage'`).bind(addedBytes),
-				env.DB.prepare(`INSERT INTO storage_days (day, bytes)
-					SELECT ?, json_extract(value, '$.bytes') FROM settings WHERE key = 'storage'
-					ON CONFLICT(day) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`).bind(dayOf(env)),
+				recordDayStatement(env),
 			]);
 		} catch (e) {
 			if (!isUnique(e)) throw e;

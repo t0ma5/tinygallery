@@ -271,7 +271,7 @@ function bindHeader() {
 	});
 }
 
-/* Storage used in R2, counted only when the admin asks */
+/* Storage used in R2: counted once a day, after trash was removed for good, and on Recount */
 
 // Decimal units like Cloudflare's dashboard and the billing: 1 GB = 1,000,000,000 bytes.
 function formatBytes(bytes, digits = 1) {
@@ -289,37 +289,86 @@ function timeAgo(ms) {
 	return `${Math.floor(h / 24)}d ago`;
 }
 
+let counting = null; // the recount that is running, if any
+let recountFailed = false;
+
 // The photo count comes from the database and is always current; only the size needs a recount.
 function storageLine(storage) {
-	const recount = '<button type="button" class="link-btn" id="recount">Recount</button>';
+	const button = '<button type="button" class="link-btn" id="recount">Recount</button>';
 	const size = storage ? `${formatBytes(storage.bytes)} · ` : '';
-	const age = storage ? timeAgo(storage.checked) : 'not counted yet';
+	const age = counting ? 'counting…' : storage ? timeAgo(storage.checked) : 'not counted yet';
+	const failed = recountFailed && !counting ? ' · the last count did not work' : '';
 	const label = S.billing ? '<a href="#billing">Storage used</a>' : 'Storage used:';
-	return `${label} ${size}${plural(S.photoCount, 'photo')} · ${age} · ${recount}`;
+	return `${label} ${size}${plural(S.photoCount, 'photo')} · ${age}${failed}${counting ? '' : ` · ${button}`}`;
 }
 
-// Once a day the admin page recounts the bucket, so each day has its size for the billing (and deletes show up).
-let recountToday = null;
-function recountIfStale() {
-	if (!S.storageStale) return Promise.resolve();
-	recountToday ??= api('storage', { method: 'POST' })
-		.then(storage => {
-			S.storage = storage;
-			S.storageStale = false;
-			const line = document.getElementById('storage');
-			if (line) line.innerHTML = storageLine(S.storage);
-		})
-		.catch(() => {})
-		.finally(() => { recountToday = null; });
-	return recountToday;
+// The storage line is on the main page and the billing page; other pages have none.
+function drawStorage() {
+	const line = document.getElementById('storage');
+	if (line) line.innerHTML = storageLine(S.storage);
 }
+
+// Counts the bucket on the server. Never fails: answers what the server said, or null when it did not work
+// (the storage line then says so, and Recount tries again). One count at a time: a second call gets the one
+// that is running. body: { ifStale: true } lets the server skip the count when its number is still good;
+// { clean: true } also removes leftover files (only sent after the admin confirmed, see recountClicked).
+function recount(body = {}) {
+	if (!counting) {
+		counting = api('storage', { method: 'POST', body })
+			.then(r => {
+				S.storage = { bytes: r.bytes, checked: r.checked };
+				S.storageStale = false;
+				recountFailed = false;
+				return r;
+			})
+			.catch(e => {
+				if (!(e instanceof LoginNeeded)) recountFailed = true;
+				return null;
+			})
+			.finally(() => {
+				counting = null;
+				drawStorage();
+			});
+		drawStorage();
+	}
+	return counting;
+}
+
+// The admin page recounts when the number is not good any more: once a day, so each day has its size for the
+// billing, and after trash was removed for good. On every page of the admin, not only the main one.
+const recountIfStale = () => (S.storageStale ? recount() : Promise.resolve(null));
+
+// Recount: counts, then asks before removing files left by uploads that never finished. The automatic recount
+// never removes anything. The server finds the files again itself when it removes them.
+async function recountClicked() {
+	await counting;
+	const r = await recount();
+	if (!r) return toast('Could not count the storage. Try again in a moment.');
+	if (r.leftover?.files) {
+		const found = `${plural(r.leftover.files, 'file')} (${formatBytes(r.leftover.bytes)})`;
+		const ask = `Left over from uploads that never finished: ${found}. They are over a day old and belong to no photo in an album or in the trash.\n\nRemove them for good?`;
+		if (confirm(ask)) {
+			const cleaned = await recount({ clean: true });
+			toast(cleaned ? `Removed ${plural(cleaned.removed, 'leftover file')}` : 'Could not remove them. Try again in a moment.');
+		}
+	}
+	// The billing page shows figures that came with the old count.
+	if (location.hash === '#billing') route();
+}
+document.addEventListener('click', e => {
+	if (e.target.closest('#recount')) run(recountClicked);
+});
 
 /* Billing: the monthly storage fee, when BILLING is set in wrangler.toml */
 
 const euros = cents => `€${(cents / 100).toFixed(2)}`;
 const monthName = m => new Date(`${m}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const shortDay = d => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-const perGb = r => `€${Number(r).toFixed(r * 100 % 1 ? 3 : 2)}`;
+// Two decimals, or as many as the price has (up to four): €0.15, €0.07, €0.155.
+const perGb = r => {
+	const rounded = Math.round(Number(r) * 10000) / 10000;
+	return `€${rounded.toFixed(Math.max(2, (String(rounded).split('.')[1] || '').length))}`;
+};
 
 // One line to paste into an invoice.
 function invoiceLine(m, vat) {
@@ -329,7 +378,8 @@ function invoiceLine(m, vat) {
 
 async function renderBilling() {
 	// Today not counted yet: show the page now, and again once the recount (a few seconds on big buckets) is in.
-	if (S.storageStale) recountIfStale().then(() => { if (location.hash === '#billing' && !S.storageStale) renderBilling(); });
+	// If the recount does not work, the page stays as it is and the storage line says so.
+	if (S.storageStale) recountIfStale().then(r => { if (r && location.hash === '#billing') renderBilling(); });
 	const b = await api('billing');
 	document.title = 'Billing · Admin';
 	const rows = b.months.map(m => `
@@ -351,7 +401,7 @@ async function renderBilling() {
 			<p class="admin-hint">Monthly storage fee: the month's highest stored size, rounded up to a whole GB
 				(1 GB = 1,000,000,000 bytes), times the price per GB, plus VAT ${b.vat}%. Amounts are rounded up to the cent.
 				Sizes are recorded at each upload and once a day; days are in ${esc(b.timezone.replace('_', ' '))} time.</p>
-			<p class="admin-hint" id="storage">${S.storageStale ? 'Counting today\'s storage…' : storageLine(S.storage)}</p>
+			<p class="admin-hint" id="storage">${storageLine(S.storage)}</p>
 			<div class="billing-wrap">
 				<table class="billing">
 					<thead><tr><th>Month</th><th>Highest</th><th>Billed</th><th>Per GB</th><th>Net</th><th>VAT</th><th>Total</th><th></th></tr></thead>
@@ -363,9 +413,6 @@ async function renderBilling() {
 		const btn = e.target.closest('[data-line]');
 		if (!btn) return;
 		navigator.clipboard.writeText(btn.dataset.line).then(() => toast('Copied'), () => toast(btn.dataset.line));
-	});
-	document.getElementById('storage').addEventListener('click', e => {
-		if (e.target.closest('#recount')) { S.storageStale = true; recountToday = null; route(); }
 	});
 }
 
@@ -625,8 +672,16 @@ function bindTrash() {
 	const empty = app.querySelector('[data-trash-empty]');
 	if (empty) empty.onclick = () => run(async () => {
 		if (!confirm(`Remove everything in the trash (${plural(S.trash.length, 'item')}) for good? This cannot be undone.`)) return;
-		await api('trash', { method: 'DELETE' });
-		await refresh();
+		// A big trash is emptied in parts, one request each; the button shows how much is left.
+		try {
+			for (let r = { left: 1, removed: 1 }; r.left && r.removed;) {
+				empty.disabled = true;
+				r = await api('trash', { method: 'DELETE' });
+				if (r.left) empty.textContent = `Emptying, ${plural(r.left, 'item')} left…`;
+			}
+		} finally {
+			await refresh();
+		}
 	});
 }
 
@@ -786,23 +841,6 @@ function renderMain() {
 			});
 			S = await api('state');
 			location.hash = `album/${id}`;
-		});
-	});
-
-	document.getElementById('storage').addEventListener('click', e => {
-		const btn = e.target.closest('#recount');
-		if (!btn) return;
-		btn.disabled = true;
-		btn.textContent = 'Counting…';
-		run(async () => {
-			S.storage = await api('storage', { method: 'POST' });
-			document.getElementById('storage').innerHTML = storageLine(S.storage);
-			if (S.storage.removed) toast(`Removed ${plural(S.storage.removed, 'file')} left over from unfinished uploads`);
-		}).finally(() => {
-			if (btn.isConnected) {
-				btn.disabled = false;
-				btn.textContent = 'Recount';
-			}
 		});
 	});
 
@@ -1189,25 +1227,46 @@ async function renderAlbum(id) {
 		grid.querySelectorAll('.photo-cell').forEach(el => el.classList.add('picked'));
 		showPicked();
 	};
+	// A big selection goes to the server in parts (its limit per request, see PHOTOS_PER_REQUEST there), in
+	// order. Each part is done completely or not at all and leaves the page as soon as it is done, so after an
+	// error partway the page shows exactly what is left. The select bar shows how far it is.
+	let working = false;
+	const inParts = async (ids, doing, send) => {
+		if (working) return toast('Wait for the current action to finish');
+		working = true;
+		try {
+			for (let i = 0; i < ids.length; i += PHOTOS_PER_REQUEST) {
+				const part = ids.slice(i, i + PHOTOS_PER_REQUEST);
+				if (ids.length > PHOTOS_PER_REQUEST) {
+					document.getElementById('select-count').textContent = `${doing} ${i + part.length} / ${ids.length}…`;
+				}
+				await send(part);
+				dropPhotos(part);
+			}
+			return true;
+		} finally {
+			working = false;
+			showPicked();
+		}
+	};
 	document.getElementById('delete-selected').onclick = () => run(async () => {
 		const ids = picked();
 		if (!ids.length) return toast('Select photos first');
 		if (!confirm(`Delete ${plural(ids.length, 'photo')}? They stay in the trash for ${S.trashDays} days.`)) return;
-		await api('photos/delete', { method: 'POST', body: { ids } });
-		dropPhotos(ids);
-		showPicked();
-		toast(`${plural(ids.length, 'photo')} moved to the trash`);
+		if (await inParts(ids, 'Deleting', part => api('photos/delete', { method: 'POST', body: { ids: part } }))) {
+			toast(`${plural(ids.length, 'photo')} moved to the trash`);
+		}
 	});
 	document.getElementById('move-selected').onclick = () => run(async () => {
-		const ids = picked();
+		const chosen = new Set(picked());
+		const ids = inOrder().map(p => p.id).filter(pid => chosen.has(pid));
 		const target = Number(document.getElementById('move-to').value);
 		if (!ids.length) return toast('Select photos first');
 		if (!target) return toast('Choose the album to move them to');
 		const name = S.albums.find(x => x.id === target)?.title || 'the album';
-		await api('photos/move', { method: 'POST', body: { ids: inOrder().map(p => p.id).filter(pid => ids.includes(pid)), album_id: target } });
-		dropPhotos(ids);
-		showPicked();
-		toast(`${plural(ids.length, 'photo')} moved to "${name}"`);
+		if (await inParts(ids, 'Moving', part => api('photos/move', { method: 'POST', body: { ids: part, album_id: target } }))) {
+			toast(`${plural(ids.length, 'photo')} moved to "${name}"`);
+		}
 	});
 
 	grid.addEventListener('click', e => {
@@ -1292,13 +1351,17 @@ async function renderAlbum(id) {
 		let next = 0;
 		let processed = 0; // files uploaded, skipped or failed
 		let stopped = false;
+		let orderNote = '';
 		const status = () => {
 			progress.textContent = `Uploading ${Math.min(processed + 1, files.length)} / ${files.length}` + (skipped ? ` · ${skipped} already in the album` : '');
 		};
 
 		// Uploaded, not yet saved: { i (file position), item (key, size, date, fingerprint) }.
 		const pending = [];
-		let saving = Promise.resolve();
+		// The first save waits for the storage to be counted if that is due (a tab left open overnight, or files
+		// removed from the trash since): a save adds its files to that number and writes it into the day's record
+		// for the billing. Files go up meanwhile. If the count does not work, the upload goes on without it.
+		let saving = recount({ ifStale: true });
 		let timer = null;
 		const save = async batch => {
 			let res;
@@ -1365,15 +1428,26 @@ async function renderAlbum(id) {
 			// photos as they are now (including any drag made meanwhile). The server writes only rows that moved.
 			const wanted = added.filter(Boolean).map(p => p.id);
 			if (!stopped && wanted.join() !== finishOrder.join()) {
-				await saveOrder([...inOrder().map(p => p.id).filter(pid => !wanted.includes(pid)), ...wanted]);
-				if (here()) wanted.forEach(pid => grid.appendChild(grid.querySelector(`[data-id="${pid}"]`)));
+				// The photos are saved by now: if only this last step fails, the summary still shows, with a note.
+				try {
+					const moved = new Set(wanted);
+					await saveOrder([...inOrder().map(p => p.id).filter(pid => !moved.has(pid)), ...wanted]);
+					if (here()) wanted.forEach(pid => grid.appendChild(grid.querySelector(`[data-id="${pid}"]`)));
+				} catch (e) {
+					if (e instanceof LoginNeeded) stopped = true;
+					else orderNote = 'They are in the order they finished uploading, not the order chosen (the order could not be saved): drag them, or use Sort by date taken';
+				}
 			}
+		} catch (e) {
+			// Nothing above should fail, but an upload must never end without saying what happened.
+			failed.push(`the upload stopped early (${e.message})`);
 		} finally {
 			busy = false;
 			uploading--;
 		}
 		if (stopped) return;
 		const parts = [`${plural(finishOrder.length, 'photo')} uploaded`];
+		if (orderNote) parts.push(orderNote);
 		if (skipped) parts.push(`${skipped} skipped, already in the album`);
 		if (failed.length) parts.push(`failed: ${failed.join(', ')}`);
 		const summary = `Done. ${parts.join('. ')}.`;
@@ -1389,6 +1463,9 @@ async function renderAlbum(id) {
 // real connection (a 4 s wait gave saves of 3 photos on the live site); the progress line counts every photo meanwhile.
 const SAVE_BATCH = 15;
 const SAVE_WAIT = 30000;
+
+// Photos deleted or moved in one request (the server's limit, see PHOTOS_PER_REQUEST there).
+const PHOTOS_PER_REQUEST = 1000;
 
 // Photo formats the server accepts (it refuses SVG and other non-photo images).
 const PHOTO_TYPES = /^image\/(jpeg|png|webp|avif|gif|heic|heif)$/;
@@ -1550,11 +1627,10 @@ function route() {
 			if (!justLoaded) S = await api('state');
 			if (location.hash === '#billing' && S.billing) await renderBilling();
 			else if (folder) renderFolder(Number(folder[1]));
-			else {
-				renderMain();
-				recountIfStale();
-			}
+			else renderMain();
 		}
+		// On every page, also the album and folder pages (the billing page has done it already).
+		recountIfStale();
 		if (scrollTop) window.scrollTo(0, 0);
 	});
 }

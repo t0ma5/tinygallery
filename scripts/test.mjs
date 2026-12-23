@@ -5,6 +5,7 @@
 // It only removes what it created itself.
 import { readFileSync } from 'node:fs';
 import { price, billingMonths } from '../lib/billing.js';
+import { runLibChecks } from './test-lib.mjs';
 
 const BASE = process.argv[2] || 'http://127.0.0.1:8788';
 if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(BASE)) {
@@ -67,7 +68,10 @@ const stamp = Date.now().toString(36);
 const created = { albums: [], folder: null };
 
 try {
-	console.log(`Testing ${BASE}\n`);
+	// First the checks that need no server (see test-lib.mjs): failures partway, races, 10,000 photos, call counts.
+	await runLibChecks(check);
+
+	console.log(`\nTesting ${BASE}\n`);
 
 	console.log('Billing math');
 	const p = (bytes, rate) => { const r = price(bytes, rate, 25.5); return `${r.gb} ${r.net}+${r.tax}=${r.total}`; };
@@ -195,6 +199,64 @@ try {
 	st = (await admin('state')).data;
 	const back = st.albums.find(a => a.slug === inf.slug);
 	check('restored album keeps its address, folder and photos', back?.folder_id === folder.id && back?.count === 2);
+
+	console.log('\nOriginals of hidden albums and expired folders');
+	const hiddenKey = (await admin(`albums/${hid.id}`)).data.photos[0].key;
+	check('hidden album: no original for a visitor', (await req(`/img/${hiddenKey}/o?dl`, { jar: null })).status === 403);
+	check('hidden album: display copy still served', (await req(`/img/${hiddenKey}/d`, { jar: null })).status === 200);
+	check('hidden album: the admin gets the original', (await req(`/img/${hiddenKey}/o?dl`)).status === 200);
+	await admin(`folders/${folder.id}`, { method: 'PATCH', body: { expires_at: '2000-01-01' } });
+	check('expired folder: no original for a visitor', (await req(`/img/${p2.data.key}/o?dl`, { jar: 'visitor' })).status === 403);
+	check('expired folder: the admin gets the original', (await req(`/img/${p2.data.key}/o?dl`)).status === 200);
+	await admin(`folders/${folder.id}`, { method: 'PATCH', body: { expires_at: null } });
+	check('folder open again: original served', (await req(`/img/${p2.data.key}/o?dl`, { jar: 'visitor' })).status === 200);
+
+	console.log('\nBulk actions with a few hundred photos');
+	const N = 240;
+	const bulkA = (await admin('albums', { method: 'POST', body: { title: `Test bulk ${stamp}`, hidden: true } })).data;
+	const bulkB = (await admin('albums', { method: 'POST', body: { title: `Test bulk target ${stamp}`, hidden: true } })).data;
+	created.albums.push(bulkA.id, bulkB.id);
+	let started = Date.now();
+	for (let i = 0; i < N; i += 15) {
+		const part = [];
+		for (let n = i; n < Math.min(i + 15, N); n++) part.push({ key: await uploadFiles(`bulk-${stamp}-${n}.jpg`), w: 1200, h: 800, hash: hashOf(1000 + n) });
+		await save(bulkA.id, part);
+	}
+	const photosOf = async id => (await admin(`albums/${id}`)).data.photos.map(p => p.id);
+	const all = await photosOf(bulkA.id);
+	check(`${N} photos uploaded in saves of 15`, all.length === N, `${all.length} photos, ${Date.now() - started} ms`);
+	const reversed = [...all].reverse();
+	started = Date.now();
+	const ordered = await admin(`albums/${bulkA.id}/order`, { method: 'PUT', body: { ids: reversed } });
+	check(`reorder ${N} photos`, ordered.status === 200 && (await photosOf(bulkA.id)).join() === reversed.join(), `${ordered.status}`);
+	const reorderMs = Date.now() - started;
+	const moving = reversed.slice(20, 120);
+	started = Date.now();
+	const moved = await admin('photos/move', { method: 'POST', body: { ids: moving, album_id: bulkB.id } });
+	check('move 100 photos, in the order sent', moved.data?.moved === 100 && (await photosOf(bulkB.id)).join() === moving.join());
+	const moveMs = Date.now() - started;
+	const rest = await photosOf(bulkA.id);
+	started = Date.now();
+	const deleted = await admin('photos/delete', { method: 'POST', body: { ids: rest } });
+	const deleteMs = Date.now() - started;
+	st = (await admin('state')).data;
+	const bulkTrash = st.trash.filter(t => t.kind === 'photo' && t.title?.startsWith(`bulk-${stamp}-`));
+	check(`delete ${N - 100} photos in one request`, deleted.data?.deleted === N - 100 && bulkTrash.length === N - 100
+		&& st.albums.find(a => a.id === bulkA.id)?.count === 0 && st.albums.find(a => a.id === bulkB.id)?.count === 100, JSON.stringify(deleted.data));
+	check('one of them restores', (await admin(`trash/${bulkTrash[0].id}/restore`, { method: 'POST' })).status === 200
+		&& (await photosOf(bulkA.id)).length === 1);
+	console.log(`      (reorder ${reorderMs} ms, move ${moveMs} ms, delete ${deleteMs} ms)`);
+
+	console.log('\nRecount');
+	const recount = (await admin('storage', { method: 'POST', body: {} })).data;
+	check('recount removes nothing by itself', recount?.removed === 0 && recount?.leftover?.files >= 0, JSON.stringify(recount));
+	check('trash still counts and is not stale', (await admin('state')).data.storageStale === false);
+	await admin(`trash/${bulkTrash[1].id}`, { method: 'DELETE' });
+	st = (await admin('state')).data;
+	check('removing trash for good asks for a recount', st.storageStale === true);
+	const lower = (await admin('storage', { method: 'POST', body: { ifStale: true } })).data;
+	check('that recount is lower by the removed files', lower.bytes === recount.bytes - 3 * 64 && !lower.fresh, `${recount.bytes} -> ${lower.bytes}`);
+	check('a second one is not needed', (await admin('storage', { method: 'POST', body: { ifStale: true } })).data.fresh === true);
 
 	await admin('photos/delete', { method: 'POST', body: { ids: [p4.data.id] } });
 	st = (await admin('state')).data;

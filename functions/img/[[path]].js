@@ -1,4 +1,5 @@
 import { downloadsAllowed } from '../../lib/data.js';
+import { isAdmin } from '../../lib/util.js';
 
 // /img/<key>/<t|d|o>  thumb, display or original. Add ?dl to download the original.
 // Keys are 20 random characters, so a photo can only be found through a page that lists it.
@@ -9,10 +10,14 @@ export async function onRequestGet({ params, request, env, waitUntil }) {
 	}
 	const download = new URL(request.url).searchParams.has('dl');
 
-	// Originals follow the album's and folder's download switch (it also limits zoom to the display copy).
-	// Checked before the edge cache, so switching downloads off takes effect at once.
-	if (size === 'o' && !(await downloadsAllowed(env, key))) {
-		return new Response('Downloads are turned off for this album', { status: 403 });
+	// Originals follow the album's and folder's download switch (it also limits zoom to the display copy), and
+	// are not served from hidden albums or expired folders. Checked before the edge cache, so a switch takes
+	// effect at once. The admin may still open them; the session is read only when a visitor would be refused.
+	if (size === 'o') {
+		const allowed = await downloadsAllowed(env, key);
+		if (allowed === 'no' || (allowed === 'admin' && !(await isAdmin(request, env)))) {
+			return new Response('The original of this photo is not available', { status: 403 });
+		}
 	}
 
 	// Edge cache first: files never change under a key, so a cached copy saves an R2 read.

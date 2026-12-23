@@ -84,29 +84,51 @@ function fadeIn(root) {
 	});
 }
 
-// Returns the page data, { locked } or { expired } for a closed private folder, or null.
+// Returns the page data, { locked } or { expired } for a closed private folder, null when the page does not
+// exist, or { failed: true } when it could not be loaded: no connection, a server error, or the server busy.
+// Only a real "not found" may say the link is not valid: a link that works must not look broken on a bad day.
 async function load(url) {
-	const res = await fetch(url, { headers: { accept: 'application/json' } });
-	if (!res.ok && res.status !== 401 && res.status !== 410) return null;
-	const data = await res.json();
-	if (data.photographer) photographer = data.photographer;
-	if (data.repo) repo = data.repo;
-	if (data.img) imgBase = data.img;
-	return data;
+	try {
+		const res = await fetch(url, { headers: { accept: 'application/json' } });
+		if (res.status === 404) return null;
+		if (!res.ok && res.status !== 401 && res.status !== 410) return { failed: true };
+		const data = await res.json();
+		if (data.photographer) photographer = data.photographer;
+		if (data.repo) repo = data.repo;
+		if (data.img) imgBase = data.img;
+		return data;
+	} catch {
+		return { failed: true };
+	}
 }
 
 function noindex() {
 	document.head.insertAdjacentHTML('beforeend', '<meta name="robots" content="noindex">');
 }
 
+// The site name is not known when the page itself could not be loaded.
 function renderNotFound() {
-	document.title = photographer;
+	document.title = photographer || 'Not available';
 	noindex();
 	app.innerHTML = `
 		<main class="notice">
 			<h1>Not available</h1>
-			<p>This link is not valid or has been changed.<br>Ask ${esc(photographer)} for a new link.</p>
+			<p>This link is not valid or has been changed.<br>Ask ${esc(photographer || 'the photographer')} for a new link.</p>
 		</main>`;
+}
+
+function renderFailed() {
+	document.title = photographer || 'Could not load';
+	app.innerHTML = `
+		<main class="notice">
+			<h1>Could not load</h1>
+			<p>The page did not load. Check your connection and try again.</p>
+			<p><button class="btn-outline" type="button" id="retry">Try again</button></p>
+		</main>`;
+	document.getElementById('retry').onclick = () => {
+		app.innerHTML = '';
+		route().catch(renderFailed);
+	};
 }
 
 function renderExpired() {
@@ -137,9 +159,10 @@ function renderLocked(token) {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ password: document.getElementById('folder-password').value }),
-		});
-		if (res.ok) return location.reload();
-		document.getElementById('unlock-error').textContent = (await res.json().catch(() => ({}))).error || 'Could not open';
+		}).catch(() => null);
+		if (res?.ok) return location.reload();
+		document.getElementById('unlock-error').textContent = (res && (await res.json().catch(() => ({}))).error)
+			|| 'Could not check the password. Try again.';
 	});
 }
 
@@ -273,14 +296,14 @@ function renderAlbum(data, token) {
 			<div class="lightbox-bar">
 				<span class="lightbox-count" id="lb-count"></span>
 				<div>
-					${fav ? `<button class="download-btn fav-btn" id="lb-fav" type="button">${ICON.heart}<span class="download-label">Favourite</span></button>` : ''}
+					${fav ? `<button class="download-btn fav-btn" id="lb-fav" type="button" aria-label="Favourite" aria-pressed="false">${ICON.heart}<span class="download-label">Favourite</span></button>` : ''}
 					<button class="download-btn slide-only" id="lb-speed" type="button" title="Seconds per photo"><span class="slide-speed" id="lb-speed-label"></span></button>
 					<button class="download-btn slide-only" id="lb-shuffle" type="button" title="Shuffle">${ICON.shuffle}<span class="download-label">Shuffle</span></button>
 					<button class="download-btn slide-only" id="lb-qr" type="button" title="Show a QR code so guests can open this album on their phones">${ICON.qr}<span class="download-label">QR</span></button>
-					<button class="download-btn" id="lb-play" type="button" title="Slideshow">${ICON.play}<span class="download-label">Slideshow</span></button>
-					<button class="download-btn" id="lb-share" type="button">${ICON.share}<span class="download-label">Share</span></button>
-					${canDownload ? `<a class="download-btn" id="lb-download" href="#" download>${ICON.download}<span class="download-label">Download</span></a>` : ''}
-					<button class="icon-btn" id="lb-close" title="Close">${ICON.close}</button>
+					<button class="download-btn" id="lb-play" type="button" title="Slideshow" aria-label="Slideshow">${ICON.play}<span class="download-label">Slideshow</span></button>
+					<button class="download-btn" id="lb-share" type="button" aria-label="Share">${ICON.share}<span class="download-label">Share</span></button>
+					${canDownload ? `<a class="download-btn" id="lb-download" href="#" download aria-label="Download">${ICON.download}<span class="download-label">Download</span></a>` : ''}
+					<button class="icon-btn" id="lb-close" title="Close" aria-label="Close">${ICON.close}</button>
 				</div>
 			</div>
 			<div class="lightbox-stage" id="lb-stage">
@@ -307,10 +330,16 @@ function renderAlbum(data, token) {
 	let heights = [];
 	let shown = 0;
 
+	// Text for screen readers: the photo's place in the album. File names are not used; they can hold things
+	// the photographer did not mean to publish. On phones the viewer's buttons show only icons, so they carry
+	// their names as labels too.
+	const photoLabel = i => `Photo ${i + 1} of ${visible.length}`;
+
 	function tile(p, i) {
 		const t = document.createElement('a');
 		t.className = 'tile' + (fav?.keys.has(p.key) ? ' is-fav' : '');
 		t.href = `#p${i + 1}`;
+		t.setAttribute('aria-label', photoLabel(i) + (fav?.keys.has(p.key) ? ', favourite' : ''));
 		t.style.aspectRatio = `${p.w} / ${p.h}`;
 		t.innerHTML = `<img src="${img(p.key, 't')}" alt="" loading="lazy">
 			<span class="tile-actions">
@@ -359,10 +388,15 @@ function renderAlbum(data, token) {
 		filter.classList.toggle('active', onlyFavs);
 		grid.querySelectorAll('.tile').forEach(t => {
 			const i = Number(t.getAttribute('href').slice(2)) - 1;
-			t.classList.toggle('is-fav', fav.keys.has(visible[i]?.key));
+			const on = fav.keys.has(visible[i]?.key);
+			t.classList.toggle('is-fav', on);
+			t.setAttribute('aria-label', photoLabel(i) + (on ? ', favourite' : ''));
 		});
 		const p = visible[current];
-		document.getElementById('lb-fav')?.classList.toggle('on', !!p && fav.keys.has(p.key));
+		const picked = !!p && fav.keys.has(p.key);
+		const heart = document.getElementById('lb-fav');
+		heart?.classList.toggle('on', picked);
+		heart?.setAttribute('aria-pressed', picked);
 	}
 
 	async function toggleFav(p) {
@@ -486,6 +520,7 @@ function renderAlbum(data, token) {
 		next.onload = next.onerror = () => {
 			if (visible[current] !== p) return;
 			view.src = src;
+			view.alt = `${album.title}, ${photoLabel(current).toLowerCase()}`;
 			view.classList.remove('fading');
 			if (playing) nextSlide();
 		};
@@ -639,6 +674,7 @@ function renderAlbum(data, token) {
 		if (!lb.classList.contains('open')) location.hash = `p${current >= 0 ? current + 1 : 1}`;
 		lb.classList.add('slideshow');
 		playBtn.innerHTML = `${ICON.pause}<span class="download-label">Pause</span>`;
+		playBtn.setAttribute('aria-label', 'Pause');
 		// Full screen where the browser allows it (not on iPhone); the slideshow runs either way.
 		if (!document.fullscreenElement) lb.requestFullscreen?.().catch(() => {});
 		keepAwake();
@@ -659,6 +695,7 @@ function renderAlbum(data, token) {
 		lb.classList.remove('slideshow', 'show-ui');
 		qrBox.hidden = true;
 		playBtn.innerHTML = `${ICON.play}<span class="download-label">Slideshow</span>`;
+		playBtn.setAttribute('aria-label', 'Slideshow');
 		wakeLock?.release().catch(() => {});
 		wakeLock = null;
 		if (document.fullscreenElement === lb) document.exitFullscreen().catch(() => {});
@@ -830,27 +867,33 @@ async function route() {
 	let m;
 	if (path === '/') {
 		const data = await load('/api/home');
+		if (data?.failed) return renderFailed();
 		return data ? renderCollection(data) : renderNotFound();
 	}
 	if ((m = path.match(/^\/f\/([A-Za-z0-9]{12})$/))) {
-		noindex();
+		if (!document.querySelector('meta[name="robots"]')) noindex();
 		const data = await load(`/api/f/${m[1]}`);
+		if (data?.failed) return renderFailed();
 		if (data?.locked) return renderLocked(m[1]);
 		if (data?.expired) return renderExpired();
 		return data ? renderCollection(data, m[1]) : renderNotFound();
 	}
 	if ((m = path.match(/^\/f\/([A-Za-z0-9]{12})\/([a-z0-9-]+)$/))) {
-		noindex();
+		if (!document.querySelector('meta[name="robots"]')) noindex();
 		const data = await load(`/api/album/${m[2]}?f=${m[1]}`);
+		if (data?.failed) return renderFailed();
 		if (data?.locked) return renderLocked(m[1]);
 		if (data?.expired) return renderExpired();
 		return data ? renderAlbum(data, m[1]) : renderNotFound();
 	}
 	if ((m = path.match(/^\/a\/([a-z0-9-]+)$/))) {
 		const data = await load(`/api/album/${m[1]}`);
+		if (data?.failed) return renderFailed();
 		return data ? renderAlbum(data) : renderNotFound();
 	}
 	renderNotFound();
 }
 
-route();
+// Anything unexpected while a page is drawn still ends on a page with a way forward, never a blank one.
+// The error itself goes to the console, so a bug is not mistaken for a bad connection.
+route().catch(e => { console.error(e); renderFailed(); });

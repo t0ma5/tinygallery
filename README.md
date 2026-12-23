@@ -2,7 +2,7 @@
 
 A small, fast photo gallery for **one photographer**, running entirely on Cloudflare's free tier:
 Pages for the site, Pages Functions for the API, **D1** for the database and **R2** for the photos.
-No framework, no build step, nothing to install: about 4,700 lines of plain JavaScript, HTML and CSS, plus two small vendored libraries for QR codes and ZIP files.
+No framework, no build step, nothing to install: about 5,300 lines of plain JavaScript, HTML and CSS, plus two small vendored libraries for QR codes and ZIP files.
 
 Minimal dark design: full-screen covers, a masonry grid, a clean photo viewer,
 easy downloads, and private album links you can share with anyone.
@@ -91,8 +91,10 @@ easy downloads, and private album links you can share with anyone.
 - **No duplicates:** the same file is never added twice to one album (SHA-256 fingerprint checked in the browser
   and on the server). Photos uploaded before fingerprints existed are matched by file name and size.
 - Optional **watermark** text on the display copies of new uploads (thumbnails and originals stay clean).
-- **Select photos** in the album editor to **move** them to another album or **delete** many at once.
-- **Trash:** deleted photos and albums stay **7 days** and can be restored, then they are removed for good.
+- **Select photos** in the album editor to **move** them to another album or **delete** many at once
+  (thousands too: they go in parts of 1,000, with progress).
+- **Trash:** deleted photos and albums stay **7 days** and can be restored, then they are removed for good
+  the next time the admin page is opened.
 - **Remove GPS location** from originals before upload (on by default): blanks the location in EXIF and XMP,
   keeps the date and everything else.
 - **Private folders** to share with clients, friends or family: an unguessable link (`/f/<12 random characters>`), listed like
@@ -107,9 +109,11 @@ easy downloads, and private album links you can share with anyone.
   cover: the chooser loads one album's photos at a time, only when opened, so the admin stays fast.
 - **Open** any photo in the album editor for a quick full-size preview (arrow keys to browse).
 - Search for albums and folders (ignores accents: "seinajoki" finds "Seinäjoki").
-- Site name setting, storage used and photo count. Storage is recounted once a day when the admin page opens
-  (and on **Recount**); a recount also removes files left by uploads that never finished (closed tab, lost
-  connection) once they are a day old. Sizes are in decimal units like Cloudflare's dashboard (1 GB = 10⁹ bytes).
+- Site name setting, storage used and photo count. Storage is recounted once a day on whichever admin page is
+  opened first, after trash was removed for good, and on **Recount**. The automatic recount only counts.
+  **Recount** also finds files left by uploads that never finished (closed tab, lost connection) once they are
+  a day old, shows how many and how big, and removes them only after you confirm. Sizes are in decimal units
+  like Cloudflare's dashboard (1 GB = 10⁹ bytes).
 - Optional **[monthly storage billing](#storage-billing-optional)**: a Billing page with each month's highest
   storage and fee, for when you host galleries for someone else.
 - **Log out on all devices**, for a lost phone or laptop.
@@ -141,8 +145,8 @@ flowchart LR
 | `functions/img/[[path]].js` | Serves photos from R2 at `/img/<key>/<t\|d\|o>` (thumb, display, original), with year-long immutable caching and an edge cache. `?dl` forces a download with the original file name. With an [image domain](#image-domain) set, only originals and downloads come through here. |
 | `public/_routes.json` | Runs Functions only on `/`, `/a/*`, `/api/*`, `/f/*` and `/img/*`; everything else is a static file, and unknown addresses get `404.html`. |
 | `functions/index.js`, `functions/f`, `functions/a` | Return the same HTML shell with Open Graph tags filled in on the server, because chat apps do not run JavaScript. |
-| `lib/` | Shared code: page data and access rules (`data.js`), link previews (`og.js`), optional billing (`billing.js`), sessions and helpers (`util.js`). |
-| **D1** (SQLite) | `albums`, `folders`, `photos`, `favorites`, `settings`, `login_attempts`. See [`schema.sql`](schema.sql); upgrades in [`migrations/`](migrations). |
+| `lib/` | Shared code: page data and access rules (`data.js`), link previews (`og.js`), trash (`trash.js`), optional billing (`billing.js`), sessions and helpers (`util.js`). |
+| **D1** (SQLite) | `albums`, `folders`, `photos`, `favorites`, `trash`, `storage_days`, `settings`, `login_attempts`. See [`schema.sql`](schema.sql); upgrades in [`migrations/`](migrations). |
 | `scripts/setup.mjs` | One-command setup on your Cloudflare account. |
 | **R2** | Three files per photo under a random 20-character key: `<key>/o` original, `<key>/d` display JPEG, `<key>/t` thumbnail JPEG. |
 
@@ -173,7 +177,8 @@ anything is uploaded. Photos upload 3 at a time, in two steps:
 
 That is about **3.1 function requests per photo** (3 file uploads and a fifteenth of a save), down from 5 when
 each photo had its own key request and save. 15 is the most one save can take on the free plan: a request may
-make 50 calls to R2 and D1, and a save checks 3 files per photo. A 22 MB original uploads in a few seconds.
+make 50 calls to R2 and D1, and a save checks 3 files per photo and makes 4 other calls (49 in all). A 22 MB
+original uploads in a few seconds.
 
 ### Access rules
 
@@ -184,9 +189,11 @@ make 50 calls to R2 and D1, and a save checks 3 files per photo. A 22 MB origina
 - After its **expiry date** a folder shows "Link expired".
 - Locked and expired folders never reveal their name or cover, not even in link previews.
 - **Hidden** albums are visible to the admin only.
+- **Originals** (download and full-size zoom) are served only while visitors may have them: not with downloads
+  off, not from a hidden album, not from a folder past its expiry date. The logged-in admin still gets them.
 - Deleting a folder makes its albums **hidden**, never public, so nothing private leaks onto the home page.
 - The admin can preview any album.
-- Photos and albums in the **trash** are gone from every page; their originals are not served (thumbnails and
+- Photos and albums in the **trash** are gone from every page; their originals are not served to anyone (thumbnails and
   display copies stay reachable only to someone who already has their random address) until restored or removed
   for good. With an [image domain](#image-domain), a removed photo's thumbnail and display copy can stay in
   Cloudflare's cache for up to a year, still only for someone who has the address.
@@ -251,10 +258,11 @@ If you changed the code, keep a source link instead (see [License](#license)).
 
 ### Updating an existing install
 
-Pull the new code, apply any new file in `migrations/` once, then deploy:
+Pull the new code, apply any new file in `migrations/` once, then deploy. **Migration first, deploy second:**
+the new code needs the new columns, and the old code keeps working on the migrated database in between.
 
 ```bash
-npx wrangler d1 execute <database> --remote --file migrations/0005_storage_days.sql
+npx wrangler d1 execute <database> --remote --file migrations/0006_storage_closing.sql
 npx wrangler pages deploy --project-name <name> --branch main
 ```
 
@@ -266,6 +274,9 @@ npx wrangler pages deploy --project-name <name> --branch main
   tapping hearts no longer read the whole favourites table).
 - `0005_storage_days.sql` adds the daily storage record (each day's highest size), used by the optional billing
   and written by every upload. Apply it before deploying this version: uploads fail without it.
+- `0006_storage_closing.sql` adds each day's closing size to that record (existing days get their highest size).
+  The billing starts a month from it. Apply it before deploying this version: uploads, the recount and the
+  Billing page fail without it. The version before it runs unchanged on the migrated database.
 
 Apply them in order, each once. Back up first: `npx wrangler d1 export <database> --remote --output backup.sql`.
 
@@ -283,9 +294,14 @@ npx wrangler pages dev public
 Wrangler simulates D1 and R2 on your machine (`.wrangler/`), so local uploads never touch Cloudflare.
 `.dev.vars` and `.wrangler/` are git-ignored.
 
-**Tests:** with the local server running, `npm test` runs about 40 checks of the API: access rules, passwords,
-expiry, downloads switch, favourites, uploads and duplicates, move, trash and restore, sessions. It refuses to run
-against anything but `127.0.0.1` or `localhost` and removes only what it created.
+**Tests:** with the local server running (`npm run dev`), `npm test` runs about 130 checks. The first half needs
+no server (`node scripts/test-lib.mjs` runs it alone; Node 22.13+): the real API code against an in-memory
+database and a pretend bucket, for what a local server cannot show, such as a write that fails partway, a save
+during a recount, 10,000 photos, and the number of database and bucket calls per request (the local server does
+not enforce the free plan's limits). The second half calls the local server: access rules, passwords, expiry,
+downloads switch, originals, favourites, uploads and duplicates, bulk move, delete and reorder, trash and restore,
+recount, sessions. It refuses to run against anything but `127.0.0.1` or `localhost` and removes only what it
+created.
 
 ---
 
@@ -326,7 +342,8 @@ Use your own domain (Pages project → Custom domains) **before** sharing many p
 `*.pages.dev` names belong to one project in one account, so moving to another account would break every
 shared `pages.dev` link. With your own domain, a move is:
 
-1. In the new account create D1, R2 and the Pages project, set `ADMIN_PASSWORD`, deploy.
+1. In the new account create D1, R2 and the Pages project, set `ADMIN_PASSWORD`, deploy. Do not run `schema.sql`
+   there: the database copy in step 3 brings the tables, and fails if they already exist.
 2. Copy the photos: Cloudflare's R2 migration tool ("Super Slurper") or `rclone sync old:bucket new:bucket`.
    Keys stay the same, so the database needs no changes.
 3. Pause uploads, copy the database (`wrangler d1 export ... --remote --output gallery.sql`, then
@@ -335,6 +352,10 @@ shared `pages.dev` link. With your own domain, a move is:
    test, so the test shows the new bucket's photos and not the old one's.
 5. Test on the new `pages.dev` address, then move the custom domain. Move the image domain only once the photo
    copy is complete, then set `IMG_URL` again and deploy.
+
+While the database is not copied yet, or after restoring an older database backup, **Recount** reports the
+photos the database does not know as leftover files. Do not confirm removing them then. The automatic recount
+never removes anything; that confirmation is the only way such files are removed.
 
 Download names come from the database, so they survive copies that drop R2 metadata.
 
@@ -404,11 +425,19 @@ BILLING = '{"vat": 25.5, "timezone": "Europe/Helsinki", "rates": [{"from": "2026
   €1.00 + €0.26 = **€1.26**.
 - **Prices:** each rate applies from its month (`YYYY-MM`) until the next one, so a price change is one new line.
   `vat` is a percentage (0 for none).
-- **What is measured:** the site keeps each day's highest size of its R2 bucket (the `storage_days` table). Each
-  upload save adds its files' exact sizes (from the check it does anyway), and the admin page recounts the whole
-  bucket once a day, which also catches deletes. A month starts from the size it carried over, so a month with no
-  uploads is billed at the size at its start. Files in the trash still count until they are removed (7 days).
-  Days are calendar days in `timezone`.
+- **What is measured:** the size of the photo files that are in an album or in the trash. The site keeps each
+  day's highest and closing (last) size in the `storage_days` table. Each upload save adds its files' exact
+  sizes (from the check it does anyway), and the admin page recounts the whole bucket once a day and after trash
+  was removed for good, which is how deletes show. Files of uploads that were never saved are not counted.
+- **Month to month:** a month starts from the closing size of the last recorded day before it, so a month with
+  no uploads is billed at the size at its start, and photos removed for good on the last day of a month are not
+  billed in the next one. (For that, the admin page has to stay open the few seconds the recount takes after
+  the trash is emptied; the storage line shows "counting…".)
+- **Trash** still counts until it is removed for good: 7 days after deleting, at the next visit to the admin page
+  (up to 4,000 photos' worth per page load), or at once with **Delete now** or **Empty trash now**.
+- Between removing trash and the recount that follows, the stored size is too high. It is marked as such and is
+  not written to the daily record; an upload waits for that recount before its first save.
+- Days are calendar days in `timezone`.
 - **Where:** in the admin, **Storage used** links to the **Billing** page: one row per month (the current one
   "so far") with the highest size and its day, GB billed, price, net, VAT and total, and **Copy** for a line to
   paste into an invoice. Whoever has the admin password sees it.
@@ -435,7 +464,8 @@ BILLING = '{"vat": 25.5, "timezone": "Europe/Helsinki", "rates": [{"from": "2026
 - **Downloads off** stops the buttons and the server refuses originals, but a determined visitor can still
   save the 2400 px display copy from the page. It is a courtesy, not copy protection.
 - **Favourites** use a random id stored in the visitor's browser; there are no visitor accounts. A folder takes at most
-  20,000 favourites in total and 1,000 per visitor, so a script with the link cannot fill the database.
+  20,000 favourites in total and 1,000 per visitor, so a script with the link cannot fill the database. A pick
+  writes one row; the visitor's earlier picks are rewritten only when their name changes.
 - **Headers:** every page sends a Content-Security-Policy (scripts, styles and fonts from the site only; images
   also over HTTPS from other addresses, for the image domain) and refuses to be shown in frames on other sites
   (clickjacking).
@@ -455,8 +485,14 @@ BILLING = '{"vat": 25.5, "timezone": "Europe/Helsinki", "rates": [{"from": "2026
 - **Sort by date taken** works for JPEGs uploaded with this version or later (older uploads have no stored date).
 - **Remove GPS location** covers JPEG; PNG and WebP rarely carry location and are uploaded unchanged.
 - Pages Functions have no scheduled jobs, so the trash is emptied of old items when the admin page is opened.
-- Storage used is recounted once a day (when the admin page opens) and grows with each upload; deletes show up at
-  the next recount, not at once.
+- Storage used is recounted once a day (when the admin page opens) and after trash was removed for good, and
+  grows with each upload. Deleting does not lower it: photos in the trash still take space.
+- Sizes on the free plan (50 database and bucket calls per request). Reordering, moving, deleting and the trash
+  are tested with 10,000 photos. The **storage recount** lists 1,000 files per call, so it stops working at
+  about 45,000 files (15,000 photos): the storage line then says the count did not work, and the size is kept
+  by the uploads alone. **Deleting a whole album** works up to about 8,000 photos (a trash item is one database
+  value of at most 2 MB); for a bigger one, delete its photos first. Deleting 10,000 photos in one day also
+  uses a large part of the 100,000 database row writes the free plan allows per day.
 
 ---
 
@@ -466,10 +502,11 @@ BILLING = '{"vat": 25.5, "timezone": "Europe/Helsinki", "rates": [{"from": "2026
 tinygallery/
 ├── wrangler.toml          Pages config: project name, D1 and R2 bindings, site name, footer link, image domain
 ├── schema.sql             D1 tables for a new install
-├── migrations/            schema upgrades for existing installs
+├── migrations/            schema upgrades for existing installs (0002 to 0006)
 ├── package.json           npm run dev / npm test / npm run setup
 ├── scripts/setup.mjs      one-command setup on Cloudflare
 ├── scripts/test.mjs       API checks against the local server
+├── scripts/test-lib.mjs   checks without a server: in-memory database, pretend bucket
 ├── functions/
 │   ├── api/[[path]].js    JSON API (public + admin)
 │   ├── img/[[path]].js    photo files from R2, edge-cached, downloads
