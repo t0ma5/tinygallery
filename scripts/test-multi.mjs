@@ -196,9 +196,11 @@ async function ownerChecks({ ownerPassword, cookieA, cookieB, passwordA, album, 
 	const root0 = await req(P, '/');
 	const page = await req(P, '/owner');
 	const script = await req(P, '/owner.js');
-	check('/ on the owner host leads to /owner, which is a page that search engines are told to skip', root0.status === 302 && root0.headers.location === '/owner'
+	check('/ on the owner host is the panel, also at /owner, and search engines are told to skip it', root0.status === 200 && root0.text === page.text
+		&& /noindex/.test(root0.headers['x-robots-tag'] || '') && root0.headers['referrer-policy'] === 'no-referrer'
+		&& root0.headers['content-security-policy'] === page.headers['content-security-policy'] && /default-src 'self'/.test(root0.headers['content-security-policy'] || '')
 		&& page.status === 200 && page.text.includes('/owner.js') && /noindex/.test(page.headers['x-robots-tag'] || '')
-		&& script.status === 200 && /no-cache/.test(script.headers['cache-control'] || ''), `${root0.status} ${root0.headers.location} ${page.status} ${page.headers['x-robots-tag']} ${script.headers['cache-control']}`);
+		&& script.status === 200 && /no-cache/.test(script.headers['cache-control'] || ''), `${root0.status} ${JSON.stringify(root0.headers)} ${page.status} ${page.headers['x-robots-tag']} ${script.headers['cache-control']}`);
 	const gallery = [];
 	for (const path of ['/a/x', `/f/${FOLDER.token}`, `/img/${key}/t`, '/api/home', `/api/album/${album.slug}`, '/api/admin/state']) gallery.push((await req(P, path)).status);
 	gallery.push((await admin(P, 'login', { method: 'POST', body: { password: ownerPassword } })).status);

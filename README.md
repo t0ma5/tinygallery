@@ -553,7 +553,7 @@ database_id = "..."
 - **Setup:** create the database and run `owner-schema.sql` on it
   (`npx wrangler d1 execute gallery-owner --remote --file owner-schema.sql`), set the secret `OWNER_PASSWORD`
   (at least 12 characters; `npx wrangler pages secret put OWNER_PASSWORD --project-name <name>`), add the
-  hostname to the Pages project and deploy. The panel is at `https://panel.example.com/owner`. That hostname has
+  hostname to the Pages project and deploy. The panel is at `https://panel.example.com/`. That hostname has
   no gallery: every other gallery address on it answers 404. The panel's API answers only there; it reaches the
   clients' databases and no bucket. A client's site never reads the owner database.
 - **Put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) in front of that

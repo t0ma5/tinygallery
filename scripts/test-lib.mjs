@@ -931,7 +931,7 @@ async function ownerChecks(check, sqlite) {
 		const gallery = [await page(homePage, '/', []), await page(albumPage, '/a/x', ['x']), await page(folderPage, '/f/x', ['x']),
 			await page(photoFile, `/img/${key}/t`, [key, 't']), (await api(P, 'home')).status, (await api(P, 'admin/login', { method: 'POST', body: { password: 'x' } })).status,
 			(await api(P, 'admin/owner-entry', { method: 'POST', body: { token: random(16) } })).status];
-		check('the owner host has no gallery: / leads to /owner, the rest is 404', gallery.join() === '302/owner,404,404,404,404,404,404', gallery.join());
+		check('the owner host has no gallery: / is the panel (418 is the stand-in page), the rest is 404', gallery.join() === '418,404,404,404,404,404,404', gallery.join());
 
 		let given = null;
 		const probe = withOwner(c => { given = c; return new Response('ok'); });

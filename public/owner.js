@@ -1,6 +1,6 @@
 'use strict';
 
-// The owner panel of a site with several clients: /owner on the hostname set as OWNER_HOST (README, "Owner
+// The owner panel of a site with several clients: the front page of the hostname set as OWNER_HOST (README, "Owner
 // panel"). The page itself is a static file and so exists on every hostname; its API, /api/owner, answers only
 // on that one, and everything shown here comes from it.
 
@@ -80,11 +80,11 @@ const priceText = c => (c.price ? `${perGb(c.price.per_gb)} per GB + VAT ${c.pri
 /* Login */
 
 function renderLogin(message = '') {
-	document.title = 'Owner';
+	document.title = 'Tiny Gallery';
 	app.innerHTML = `
 		<main class="notice">
 			<form class="login" id="login">
-				<h1>Owner</h1>
+				<h1>Tiny Gallery</h1>
 				<input class="field" type="password" id="password" autocomplete="current-password" placeholder="Password" aria-label="Password" required autofocus>
 				<button class="btn-outline" type="submit">Log in</button>
 				<p class="login-error" id="login-error" role="alert">${esc(message)}</p>
@@ -103,7 +103,7 @@ function renderLogin(message = '') {
 
 const header = () => `
 	<header class="header">
-		<a href="#"><span class="brand-title">Owner</span></a>
+		<a href="#"><span class="brand-title">Tiny Gallery</span></a>
 		<div class="row-actions">
 			<button class="btn-small" id="logout">Log out</button>
 		</div>
@@ -152,7 +152,7 @@ function clientRow(c) {
 }
 
 function renderList() {
-	document.title = 'Owner';
+	document.title = 'Tiny Gallery';
 	const logRows = S.log.map(l => `
 		<tr><td>${moment(l.at)}</td><td>${esc(l.client_id || '')}</td><td>${esc(l.action)}</td><td>${esc(l.detail || '')}</td></tr>`).join('');
 	app.innerHTML = `
@@ -197,7 +197,7 @@ function renderClient(id) {
 		location.hash = '';
 		return;
 	}
-	document.title = `${c.name} · Owner`;
+	document.title = `${c.name} · Tiny Gallery`;
 	const rateRows = c.rates.map(r => `
 		<tr>
 			<td>${monthName(r.from)}</td>
@@ -399,6 +399,8 @@ function route() {
 }
 
 async function start() {
+	// Also reached as /owner, the page's own address: show the short one.
+	if (location.pathname !== '/') history.replaceState(null, '', `/${location.hash}`);
 	try {
 		S = await api('state');
 	} catch (e) {
