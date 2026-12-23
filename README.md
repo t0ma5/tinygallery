@@ -479,17 +479,19 @@ bucket_name = "gallery-maria"
 - **`CLIENTS`** is one line of JSON, keyed by hostname (lowercase, as visitors type it). Per client: `id` (lowercase
   letters, digits, dashes; never change it later, it is part of the client's sessions and password), `db` and
   `photos` (the names of that client's D1 and R2 bindings), and optionally `name` (the site name until the client
-  sets their own), `img` (their [image domain](#image-domain)) and `billing` (same content as
-  [`BILLING`](#storage-billing-optional), as JSON inside the line). The deployment's own `IMG_URL` and `BILLING`
+  sets their own), `img` (their [image domain](#image-domain)), `billing` (same content as
+  [`BILLING`](#storage-billing-optional), as JSON inside the line), `repo` (footer source link in place of
+  `REPO_URL`; `""` for none) and `icon` (their browser tab icon, a file such as `/icons/maria.ico`). The deployment's own `IMG_URL` and `BILLING`
   are not used for clients (with an [owner panel](#owner-panel), `BILLING` is the default for a client without
   `billing`).
 - **`SESSION_SECRET`**, at least 32 random characters, signs every client's sessions and protects their
   passwords: `npx wrangler pages secret put SESSION_SECRET --project-name <name>`. Changing it logs everyone out
   **and makes every client's password invalid** (each then needs a new invite), so set it once and keep a copy.
   `ADMIN_PASSWORD` is not used while `CLIENTS` is set.
-- **A new client:** create their database and bucket, run `schema.sql` on the database, add the two bindings and
-  the client's entry to `CLIENTS`, add their hostname to the Pages project (Custom domains), deploy, then send
-  them an invite.
+- **A new client:** `node scripts/new-client.mjs maria --config path/to/folder --title "Maria"` does it all, see
+  [Adding a client](#adding-a-client). By hand: create their database and bucket, run `schema.sql` on the
+  database, add the two bindings and the client's entry to `CLIENTS`, add their hostname to the Pages project
+  (Custom domains), deploy, then send them an invite.
 - **Invites:** `node scripts/invite.mjs maria.example.com --remote` prints a link,
   `https://maria.example.com/admin#invite=...`. Whoever opens it first chooses the admin password (12 to 200
   characters) and is logged in. It works once, for 7 days, and a new invite replaces an unused one. A forgotten
@@ -505,6 +507,27 @@ bucket_name = "gallery-maria"
 - Function requests, and the D1 and R2 free limits, are still counted for the whole Cloudflare account (see
   [Costs and limits](#costs-and-limits)): the clients share them. With the
   [rate limiting rule](#custom-domain-and-moving-accounts), add `/api/admin/invite` to its paths.
+
+### Adding a client
+
+`scripts/new-client.mjs` makes the database, the bucket, `maria.example.com`, the image address
+`img-maria.example.com` and the entry in `wrangler.toml`, deploys, checks the result and prints the invite link.
+It never deletes anything, and after a failure it can simply be run again. `--dry-run` shows what it would do.
+
+1. **A folder of its own** outside this project, so the client list never gets into the code. In it:
+   `wrangler.toml` (project name, `CLIENTS = '{}'` and the settings above), an optional `favicon.ico` and `icons/` folder, and
+   `new-client.json`: `{ "domain": "example.com", "account_id": "...", "zone_id": "...", "location": "eeur" }`.
+   `location` is where the visitors are (`weur`, `eeur`, `enam`, `wnam`, `apac`, `oc`): the database and the bucket
+   are made there and cannot be moved later.
+   `node scripts/new-client.mjs --deploy --config path/to/folder` deploys this project's code with that folder's
+   settings, also after an update.
+2. **An API token** in `cloudflare-token.txt` in that folder (or in `GALLERY_API_TOKEN`), with *Account, Cloudflare
+   Pages: Edit* and, for this one zone only, *DNS: Edit* and *Zone: Read*. The rest goes through
+   `npx wrangler login`.
+3. **The [image domain](#image-domain) rules once for all clients:** in the block, cache and header rules use
+   `starts_with(http.host, "img-")` in place of `http.host eq "img.example.com"`. A new client's image address is
+   then protected before it exists. The script tests this while the bucket is still empty, and does not add
+   the client when an original would be served.
 
 ### Owner panel
 
@@ -558,7 +581,7 @@ database_id = "..."
   opens the client's admin with a one-time link (60 seconds) and a session of 2 hours that is marked as the
   owner's: the admin says so, it works for a paused or closed client, it cannot change the client's password,
   and the client's "Log out on all devices" ends it. Every use is in the panel's log, with logins and changes.
-- **New clients** are still added in `wrangler.toml` as above; the panel cannot create them.
+- **New clients** are added with the [script](#adding-a-client), or by hand; the panel cannot create them.
 - **Up to 40 clients.** Loading the panel makes one database call per client, and the free plan allows 50 per
   request. With more, the panel says so and lists the rest without their figures (and makes no bills for them).
 - A mistake in this setup closes the panel (503), and the galleries too when `OWNER_HOST` is also a client's
@@ -636,6 +659,7 @@ tinygallery/
 ├── package.json           npm run dev / npm test / npm run test:multi / npm run setup
 ├── scripts/setup.mjs      one-command setup on Cloudflare
 ├── scripts/invite.mjs     invite link for a client's admin password (several clients)
+├── scripts/new-client.mjs adds a client: database, bucket, addresses, deploy, invite (several clients)
 ├── scripts/test.mjs       API checks against the local server
 ├── scripts/test-lib.mjs   checks without a server: in-memory database, pretend bucket
 ├── scripts/test-multi.mjs two clients and an owner panel on a local server of its own

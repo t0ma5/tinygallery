@@ -30,7 +30,7 @@ const SERVE = process.argv.includes('--serve');
 const ZONE = 'Europe/Helsinki';
 const STRANGERS = ['carl.localhost', IP, 'localhost', 'tinygallery-test-multi.pages.dev'];
 const CLIENTS = {
-	[A]: { id: 'anna', db: 'DB_ANNA', photos: 'PHOTOS_ANNA', name: 'Anna' },
+	[A]: { id: 'anna', db: 'DB_ANNA', photos: 'PHOTOS_ANNA', name: 'Anna', repo: 'https://example.com/anna', icon: '/icons/anna.ico' },
 	[B]: { id: 'ben', db: 'DB_BEN', photos: 'PHOTOS_BEN', name: 'Ben' },
 };
 const DATABASES = { [A]: 'test-multi-anna', [B]: 'test-multi-ben', [P]: 'test-multi-owner' };
@@ -391,6 +391,10 @@ async function run() {
 	check('each host has its own site name', homeA.data?.photographer === 'Anna' && homeB.data?.photographer === 'Ben', `${homeA.text} ${homeB.text}`);
 	check('the deployment\'s image domain is not a client\'s', homeA.data?.img === '' && homeB.data?.img === '');
 	const pageA = await req(A, '/');
+	const pageB = await req(B, '/');
+	const lost = await req(A, '/a/no-such-album');
+	check('a client\'s own tab icon and source link, and none of them at the other', pageA.text.includes('<link rel="icon" href="/icons/anna.ico">')
+		&& lost.text.includes('/icons/anna.ico') && !pageB.text.includes('rel="icon"') && homeA.data.repo === 'https://example.com/anna' && homeB.data.repo === '');
 	check('the home page comes with the client\'s name in its link preview', pageA.status === 200 && pageA.text.includes('content="Anna"'));
 	const early = await admin(A, 'login', { method: 'POST', body: { password: ownPassword } });
 	check('ADMIN_PASSWORD logs in nowhere; login points at the invite link', early.status === 403 && /invite link/.test(early.data?.error) && !early.cookie, early.text);

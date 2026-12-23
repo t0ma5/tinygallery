@@ -1820,6 +1820,8 @@ async function start() {
 		if (!(e instanceof LoginNeeded)) toast(e.message);
 		return;
 	}
+	// A client's own tab icon; the public pages get theirs from the server.
+	if (S.icon && !document.querySelector('link[rel="icon"]')) document.head.append(Object.assign(document.createElement('link'), { rel: 'icon', href: S.icon }));
 	fresh = true;
 	window.onhashchange = route;
 	route();

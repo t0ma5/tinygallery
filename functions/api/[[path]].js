@@ -423,6 +423,7 @@ async function state(env, who) {
 		asOwner: who === 'owner',
 		// With several clients the password is the client's own and the admin page offers to change it.
 		ownPassword: Boolean(env.CLIENT_ID),
+		icon: env.ICON || '',
 		photoCount: photoCount.n,
 		// Chosen home covers that are still in public albums, with keys so the picker can always show them.
 		homeCovers: await homeCoverPhotos(env),

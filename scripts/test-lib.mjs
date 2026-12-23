@@ -21,6 +21,7 @@ import { dayOf } from '../lib/billing.js';
 import { publication, yearTotals, MAX_CLIENTS } from '../lib/owner.js';
 import { restore, purge, filesOf, TRASH_DAYS } from '../lib/trash.js';
 import { billingMonths } from '../lib/billing.js';
+import { runNewClientChecks } from './test-new-client.mjs';
 
 const SCHEMA = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
 const DAY = 86400 * 1000;
@@ -579,7 +580,7 @@ async function clientChecks(check, sqlite) {
 		check('the env holds this client\'s database and bucket under the usual names', given.env.DB === env.DB_A && given.env.PHOTOS === env.PHOTOS_A
 			&& given.env.CLIENT_ID === 'anna' && given.env.ASSETS === env.ASSETS);
 		check('and nothing else of the deployment',
-			keys === 'ASSETS,BILLING,CLIENT_ID,DB,IMG_URL,OWNED,PHOTOGRAPHER,PHOTOS,REPO_URL,SESSION_SECRET' && given.env.BILLING === undefined && given.env.OWNED === false
+			keys === 'ASSETS,BILLING,CLIENT_ID,DB,ICON,IMG_URL,OWNED,PHOTOGRAPHER,PHOTOS,REPO_URL,SESSION_SECRET' && given.env.BILLING === undefined && given.env.OWNED === false
 			&& !Object.values(given.env).some(v => [env.DB, env.PHOTOS, env.DB_B, env.PHOTOS_B, env.ADMIN_PASSWORD, env.CLIENTS, env.IMG_URL, env.BILLING].includes(v)), keys);
 		check('the function gets request, params, waitUntil and env only', Object.keys(given).sort().join() === 'env,params,request,waitUntil'
 			&& typeof given.waitUntil === 'function');
@@ -606,6 +607,8 @@ async function clientChecks(check, sqlite) {
 			'two hosts with one database': withList(l => { l[B].db = 'DB_A'; }),
 			'two hosts with one bucket': withList(l => { l[B].photos = 'PHOTOS_A'; }),
 			'an unknown field': withList(l => { l[B].database = 'DB_B'; }),
+			'a source link that is no https address': withList(l => { l[B].repo = 'javascript:alert(1)'; }),
+			'an icon outside /icons/': withList(l => { l[B].icon = '//evil.example/x.ico'; }),
 			'an image address that is not https': withList(l => { l[B].img = 'http://img.example.com'; }),
 			'a database binding that does not exist': withList(l => { l[A].db = 'DB_MISSING'; }),
 			'a bucket binding that does not exist': withList(l => { l[A].photos = 'PHOTOS_MISSING'; }),
@@ -1414,6 +1417,8 @@ async function ownerChecks(check, sqlite) {
 		check('the next load publishes the rest without extra calls', state.clients.filter(c => c.unpublished).length === 0 && second.calls === MAX_CLIENTS + 2
 			&& one(dbs.owner, "SELECT COUNT(*) AS n FROM bills WHERE client_id LIKE 'c%'").n === MAX_CLIENTS, `${second.calls} calls`);
 	}
+
+	await runNewClientChecks(check);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
