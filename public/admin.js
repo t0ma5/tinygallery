@@ -155,6 +155,8 @@ function bindSearch(name) {
 			if (match) shown++;
 		});
 		document.getElementById(`${name}-empty`).hidden = shown > 0;
+		// No dragging then (style.css): the row would land between rows that are hidden.
+		document.getElementById(`${name}-list`).classList.toggle('searching', words.length > 0);
 	};
 	box.addEventListener('input', () => {
 		queries[name] = box.value;
@@ -1543,7 +1545,6 @@ async function renderAlbum(id) {
 		if (!c) return;
 		const photoId = Number(c.dataset.id);
 		if (grid.classList.contains('selecting')) {
-			if (e.target.closest('.drag-handle')) return;
 			c.classList.toggle('picked');
 			return showPicked();
 		}

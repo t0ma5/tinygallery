@@ -1172,6 +1172,10 @@ body:has(dialog:modal) { overflow: hidden; }
 .lightbox.slideshow.show-ui { cursor: default; }
 .lightbox.slideshow.show-ui .lightbox-bar { opacity: 1; pointer-events: auto; }
 
+/* No dragging while a search hides rows, or while photos are picked: a tap on that corner picks the photo too. */
+.searching .drag-handle { visibility: hidden; }
+.photo-grid.selecting .drag-handle { display: none; }
+
 /* Album editor: select photos to move or delete */
 
 .select-bar {
