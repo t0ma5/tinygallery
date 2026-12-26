@@ -8,7 +8,6 @@ const app = document.getElementById('app');
 let S = null; // { clients, years, log, max_clients, over }
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 class LoginNeeded extends Error {}
 
@@ -29,15 +28,8 @@ async function api(path, { method = 'GET', body } = {}) {
 	return data;
 }
 
-function toast(message, long = false) {
-	const el = Object.assign(document.createElement('div'), { className: 'toast', textContent: message });
-	el.setAttribute('role', 'status');
-	document.body.appendChild(el);
-	setTimeout(() => el.remove(), long ? 9000 : 3500);
-}
-
 async function run(fn) {
-	try { await fn(); } catch (e) { if (!(e instanceof LoginNeeded)) toast(e.message, true); }
+	try { await fn(); } catch (e) { if (!(e instanceof LoginNeeded)) toast(e.message, { long: true }); }
 }
 
 /* Words and numbers */
@@ -45,24 +37,12 @@ async function run(fn) {
 const euros = cents => `€${(cents / 100).toFixed(2)}`;
 const monthName = m => new Date(`${m}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const dayName = ms => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-const moment = ms => new Date(ms).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 // Two decimals, or as many as the price has (up to four): €0.15, €0.07, €0.155.
 const perGb = r => {
 	const rounded = Math.round(Number(r) * 10000) / 10000;
 	return `€${rounded.toFixed(Math.max(2, (String(rounded).split('.')[1] || '').length))}`;
 };
-// Decimal units like Cloudflare's dashboard and the billing: 1 GB = 1,000,000,000 bytes.
-const formatBytes = bytes => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
 const limitText = bytes => (bytes >= 1e9 ? `${Number((bytes / 1e9).toFixed(2))} GB` : formatBytes(bytes));
-
-function timeAgo(ms) {
-	const min = Math.floor((Date.now() - ms) / 60000);
-	if (min < 1) return 'just now';
-	if (min < 60) return `${min}min ago`;
-	const h = Math.floor(min / 60);
-	if (h < 24) return `${h}h ago`;
-	return `${Math.floor(h / 24)}d ago`;
-}
 
 const STATUS = { active: 'Active', paused: 'Paused', closed: 'Closed' };
 const statusBadge = c => `<span class="badge ${esc(c.status)}">${STATUS[c.status] || esc(c.status)}</span>`;
@@ -85,7 +65,8 @@ function renderLogin(message = '') {
 		<main class="notice">
 			<form class="login" id="login">
 				<h1>Tiny Gallery</h1>
-				<input class="field" type="password" id="password" autocomplete="current-password" placeholder="Password" aria-label="Password" required autofocus>
+				<label class="form-field"><span>Password</span>
+					<input class="field" type="password" id="password" autocomplete="current-password" aria-describedby="login-error" required autofocus></label>
 				<button class="btn-outline" type="submit">Log in</button>
 				<p class="login-error" id="login-error" role="alert">${esc(message)}</p>
 			</form>
@@ -154,7 +135,7 @@ function clientRow(c) {
 function renderList() {
 	document.title = 'Tiny Gallery';
 	const logRows = S.log.map(l => `
-		<tr><td>${moment(l.at)}</td><td>${esc(l.client_id || '')}</td><td>${esc(l.action)}</td><td>${esc(l.detail || '')}</td></tr>`).join('');
+		<tr><td>${momentText(l.at)}</td><td>${esc(l.client_id || '')}</td><td>${esc(l.action)}</td><td>${esc(l.detail || '')}</td></tr>`).join('');
 	app.innerHTML = `
 		${header()}
 		<main class="admin">
@@ -180,7 +161,7 @@ function renderList() {
 		</main>`;
 	bindHeader();
 	document.getElementById('logout-all').onclick = () => run(async () => {
-		if (!confirm('Log out of the owner panel on all devices, this one too?')) return;
+		if (!(await ask({ title: 'Log out of the panel on every device?', text: 'This one too.', action: 'Log out' }))) return;
 		await api('logout-all', { method: 'POST' });
 		renderLogin();
 	});
@@ -249,11 +230,13 @@ function renderClient(id) {
 
 			<h2 class="admin-h">Status and storage limit</h2>
 			<form class="inline-form" id="settings">
-				<select class="field" id="status" aria-label="Status">
+				<label class="form-field"><span>Status</span>
+				<select class="field" id="status">
 					${Object.keys(STATUS).map(s => `<option value="${s}"${s === c.status ? ' selected' : ''}>${STATUS[s]}</option>`).join('')}
-				</select>
-				<input class="field" id="limit" type="number" min="0" step="any" inputmode="decimal" value="${c.limit_bytes ? c.limit_bytes / 1e9 : ''}"
-					placeholder="Storage limit in GB (empty: none)" aria-label="Storage limit in GB, empty for none">
+				</select></label>
+				<label class="form-field"><span>Storage limit in GB</span>
+					<input class="field" id="limit" type="number" min="0" step="any" inputmode="decimal" value="${c.limit_bytes ? c.limit_bytes / 1e9 : ''}"
+						placeholder="No limit"></label>
 				<button class="btn-small" type="submit">Save</button>
 			</form>
 			<p class="admin-hint">Paused: visitors see "This gallery is closed for now"; the client can log in, look and delete, but not upload.
@@ -261,7 +244,8 @@ function renderClient(id) {
 				Neither changes the bills: files that are still stored are still billed. To stop billing, set the price to 0 from a coming month.
 				At the storage limit (1 GB = 1,000,000,000 bytes, trash included) uploads stop; the gallery stays online.</p>
 			<form class="inline-form" id="note-form">
-				<input class="field" id="note" value="${esc(c.note)}" maxlength="500" placeholder="Note (only you see it)" aria-label="Note">
+				<label class="form-field"><span>Note, only you see it</span>
+					<input class="field" id="note" value="${esc(c.note)}" maxlength="500"></label>
 				<button class="btn-small" type="submit">Save note</button>
 			</form>
 
@@ -276,9 +260,12 @@ function renderClient(id) {
 				</table>
 			</div>` : '<p class="admin-hint">No price yet: nothing is billed.</p>'}
 			<form class="inline-form" id="rate-form">
-				<input class="field" id="rate-from" type="month" min="${esc(c.month)}" value="${esc(c.month)}" aria-label="From month" required>
-				<input class="field" id="rate-price" type="number" min="0" max="100" step="any" inputmode="decimal" placeholder="€ per GB" aria-label="Price per GB in euros" required>
-				<input class="field" id="rate-vat" type="number" min="0" max="100" step="any" inputmode="decimal" placeholder="VAT % (empty: ${c.default_vat})" aria-label="VAT percent, empty for the default">
+				<label class="form-field"><span>From month</span>
+					<input class="field" id="rate-from" type="month" min="${esc(c.month)}" value="${esc(c.month)}" required></label>
+				<label class="form-field"><span>€ per GB</span>
+					<input class="field" id="rate-price" type="number" min="0" max="100" step="any" inputmode="decimal" required></label>
+				<label class="form-field"><span>VAT %</span>
+					<input class="field" id="rate-vat" type="number" min="0" max="100" step="any" inputmode="decimal" placeholder="${c.default_vat}"></label>
 				<button class="btn-small" type="submit">Set price</button>
 			</form>
 
@@ -303,7 +290,7 @@ function bindClient(c) {
 		const r = await api(`clients/${c.id}${path}`, options);
 		await reload();
 		// Saved in the owner's database, but the client's site does not have it (yet): say why.
-		toast(r.published === false ? r.error : done, r.published === false);
+		toast(r.published === false ? r.error : done, { long: r.published === false });
 	};
 	const on = (id, event, fn) => document.getElementById(id)?.addEventListener(event, e => { e.preventDefault(); run(() => fn(e)); });
 
@@ -311,10 +298,16 @@ function bindClient(c) {
 		const status = document.getElementById('status').value;
 		const limit = document.getElementById('limit').value.trim();
 		if (status !== c.status && status !== 'active') {
-			const ask = status === 'paused'
-				? `Pause ${c.name}?\n\nVisitors will see "This gallery is closed for now". The client can still log in, look and delete, but not upload. Billing goes on.`
-				: `Close ${c.name}?\n\nVisitors will see "This gallery is closed for now", and the client cannot log in any more. Billing goes on.`;
-			if (!confirm(ask)) return;
+			if (!(await ask(status === 'paused' ? {
+				title: `Pause ${c.name}?`,
+				text: 'Visitors see "This gallery is closed for now". The client can still log in, look and delete, but not upload. Billing goes on.',
+				action: 'Pause',
+			} : {
+				title: `Close ${c.name}?`,
+				text: 'Visitors see "This gallery is closed for now", and the client cannot log in any more. Billing goes on.',
+				action: 'Close',
+				danger: true,
+			}))) return;
 		}
 		await change('', { method: 'PATCH', body: { status, limit_gb: limit === '' ? null : Number(limit) } });
 	});
@@ -335,14 +328,23 @@ function bindClient(c) {
 	});
 
 	on('new-invite', 'click', async () => {
-		if (c.invite_expires && !confirm('An invite link is open. A new one replaces it: the old link stops working.')) return;
-		if (c.has_password && !c.invite_expires && !confirm(`${c.name} has a password. An invite link lets its holder choose a new one. Make the link?`)) return;
+		if (c.invite_expires && !(await ask({
+			title: 'Replace the open invite link?',
+			text: 'The link you made before stops working.',
+			action: 'Replace',
+			danger: true,
+		}))) return;
+		if (c.has_password && !c.invite_expires && !(await ask({
+			title: `Make an invite link for ${c.name}?`,
+			text: 'This client has a password already. Whoever has the link can choose a new one.',
+			action: 'Make link',
+		}))) return;
 		const r = await api(`clients/${c.id}/invite`, { method: 'POST' });
 		shownInvite = { id: c.id, link: r.link, expires: r.expires };
 		await reload();
 	});
 	on('cancel-invite', 'click', async () => {
-		if (!confirm('Cancel the open invite link? It stops working.')) return;
+		if (!(await ask({ title: 'Cancel the open invite link?', text: 'It stops working.', action: 'Cancel link', danger: true }))) return;
 		await api(`clients/${c.id}/invite`, { method: 'DELETE' });
 		shownInvite = null;
 		await reload();
@@ -364,7 +366,7 @@ function bindClient(c) {
 		const tab = window.open('', '_blank');
 		try {
 			const r = await api(`clients/${c.id}/entry`, { method: 'POST' });
-			if (!tab) return toast('The browser blocked the new tab. Allow pop-ups for this page and try again.', true);
+			if (!tab) return toast('The browser blocked the new tab. Allow pop-ups for this page and try again.', { long: true });
 			tab.opener = null;
 			tab.location.replace(r.url);
 		} catch (e) {

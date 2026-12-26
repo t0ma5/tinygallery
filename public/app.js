@@ -162,9 +162,10 @@ function renderLocked(token) {
 			<form class="login" id="unlock">
 				<h1>Private gallery</h1>
 				<p>Enter the password from ${esc(photographer)}.</p>
-				<input class="field" type="password" id="folder-password" autocomplete="current-password" placeholder="Password" required autofocus>
+				<label class="form-field"><span>Password</span>
+					<input class="field" type="password" id="folder-password" autocomplete="current-password" required autofocus></label>
 				<button class="btn-outline" type="submit">Open</button>
-				<p class="login-error" id="unlock-error"></p>
+				<p class="login-error" id="unlock-error" role="alert"></p>
 			</form>
 		</main>`;
 	document.getElementById('unlock').addEventListener('submit', async e => {
@@ -189,7 +190,8 @@ function askName() {
 			<form class="modal-box">
 				<h2>Your name</h2>
 				<p>So ${esc(photographer)} knows whose favourites these are. Optional.</p>
-				<input class="field" maxlength="60" autocomplete="name" placeholder="Name">
+				<label class="form-field"><span>Name</span>
+					<input class="field" maxlength="60" autocomplete="name"></label>
 				<div class="row-actions">
 					<button type="button" class="btn-small" data-skip>Skip</button>
 					<button class="btn-small primary">Save</button>

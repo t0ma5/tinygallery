@@ -8,7 +8,7 @@ import {
 import { homeData, homeCoverPhotos, folderData, albumData, openFolder, siteName, imgBase, ALBUM_SQL, ALBUM_ORDER } from '../../lib/data.js';
 import { billingConfig, billingMonths, dayOf } from '../../lib/billing.js';
 import { withClient } from '../../lib/clients.js';
-import { TRASH_DAYS, trashPhotoStatements, trashAlbumStatements, restore, purge, filesOf } from '../../lib/trash.js';
+import { TRASH_DAYS, trashPhotoStatements, trashAlbumStatements, restore, restorePhotos, purge, filesOf } from '../../lib/trash.js';
 
 const MB = 1024 * 1024;
 const MAX_FAVORITES = 20000; // per folder, from all visitors together
@@ -220,6 +220,11 @@ async function admin(path, request, env, waitUntil) {
 	}
 
 	if (res === 'trash') {
+		// "Undo" after deleting photos: { ids } of up to PHOTOS_PER_REQUEST trash items.
+		if (rawId === 'restore' && method === 'POST') {
+			const ids = await photoIds(request);
+			return ids ? json({ restored: await restorePhotos(env, ids) }) : fail('Send trash ids');
+		}
 		if (id && sub === 'restore' && method === 'POST') {
 			const error = await restore(env, id);
 			return error ? fail(error, 409) : json({ ok: true });
@@ -240,6 +245,7 @@ async function admin(path, request, env, waitUntil) {
 	}
 	if (res === 'photos' && rawId === 'delete' && method === 'POST') return deletePhotos(request, env);
 	if (res === 'photos' && rawId === 'move' && method === 'POST') return movePhotos(request, env);
+	if (res === 'photos' && rawId === 'unmove' && method === 'POST') return unmovePhotos(request, env);
 
 	if (res === 'folders') {
 		if (!id && method === 'POST') return createFolder(request, env);
@@ -669,24 +675,26 @@ async function deleteAlbum(env, id) {
 		}
 		throw e;
 	}
-	return done[0].meta.changes ? json({ ok: true }) : notFound();
+	// trash: the trash item, for "Undo".
+	return done[0].results.length ? json({ ok: true, trash: done[0].results[0].id }) : notFound();
 }
 
 // The admin page sends big selections in parts of this many photos, with progress. Each part is one batch.
 const PHOTOS_PER_REQUEST = 1000;
 
-// POST { ids }: photos to the trash, one item each (from the album editor, one or many at a time).
+// POST { ids }: photos to the trash, one item each (from the album editor, one or many at a time). Answers how many,
+// and their trash items for "Undo".
 async function deletePhotos(request, env) {
 	const ids = await photoIds(request);
 	if (!ids) return fail('Send photo ids');
 	const done = await env.DB.batch(trashPhotoStatements(env, ids));
-	// Counted by the trash items made: that table has no triggers that could add to the number.
-	const deleted = done[0].meta.changes;
-	return deleted ? json({ deleted }) : notFound();
+	const trash = done[0].results.map(r => r.id);
+	return trash.length ? json({ deleted: trash.length, trash }) : notFound();
 }
 
 // POST { ids, album_id }: photos to another album, at its end, in the order given.
 // Covers that pointed at them are cleared, and favourites go when the photos leave their folder.
+// Answers undo: where they were and what was cleared, for unmovePhotos. The browser keeps it while "Undo" shows.
 async function movePhotos(request, env) {
 	const body = await request.clone().json();
 	const ids = await photoIds(request);
@@ -695,14 +703,49 @@ async function movePhotos(request, env) {
 	const { n } = await env.DB.prepare('SELECT COALESCE(MAX(sort), 0) AS n FROM photos WHERE album_id = ?').bind(target.id).first();
 	const list = JSON.stringify(ids);
 	const these = 'IN (SELECT value FROM json_each(?1))';
-	await env.DB.batch([
+	const [photos, favorites, covers] = await env.DB.batch([
+		env.DB.prepare(`SELECT id, album_id, sort FROM photos WHERE id ${these}`).bind(list),
+		env.DB.prepare(`SELECT folder_id, photo_id, client, name, created_at FROM favorites WHERE photo_id ${these} AND folder_id IS NOT ?2`).bind(list, target.folder_id),
+		env.DB.prepare(`SELECT id, cover_photo_id FROM albums WHERE cover_photo_id ${these} AND id != ?2`).bind(list, target.id),
 		env.DB.prepare(`UPDATE albums SET cover_photo_id = NULL WHERE cover_photo_id ${these} AND id != ?2`).bind(list, target.id),
 		env.DB.prepare(`DELETE FROM favorites WHERE photo_id ${these} AND folder_id IS NOT ?2`).bind(list, target.folder_id),
 		// Each id's place in the list becomes its place after the album's last photo, so the order sent is kept.
 		env.DB.prepare(`${PLACES} UPDATE photos SET album_id = ?2, sort = ?3 + j.place + 1 FROM j WHERE photos.id = j.id`)
 			.bind(list, target.id, n),
 	]);
-	return json({ moved: ids.length });
+	const rows = r => r.results.map(x => Object.values(x));
+	if (!photos.results.length) return notFound();
+	return json({ moved: photos.results.length, undo: { photos: rows(photos), favorites: rows(favorites), covers: rows(covers) } });
+}
+
+// POST { photos: [[id, album, sort]], favorites: [[folder, photo, client, name, date]], covers: [[album, photo]] }: a
+// move taken back, with what movePhotos answered. Photos or albums that are gone meanwhile are left out, favourites
+// only return to the folder their photo is in, and a cover only where no other one was chosen since. What came to the
+// photos in the other album (favourites of its folder, being its cover) stays behind there.
+async function unmovePhotos(request, env) {
+	const { photos, favorites, covers } = await request.json().catch(() => ({}));
+	const lists = [photos, favorites, covers];
+	if (!lists.every(l => Array.isArray(l) && l.every(Array.isArray)) || !photos.length || photos.length > PHOTOS_PER_REQUEST
+		|| favorites.length > MAX_FAVORITES || covers.length > PHOTOS_PER_REQUEST) return fail('Send what the move answered');
+	const col = i => `json_extract(value, '$[${i}]')`;
+	await env.DB.batch([
+		env.DB.prepare(`WITH j(id, album, sort) AS MATERIALIZED (SELECT ${col(0)}, ${col(1)}, ${col(2)} FROM json_each(?1))
+			UPDATE photos SET album_id = j.album, sort = j.sort FROM j
+			WHERE photos.id = j.id AND typeof(j.sort) = 'integer' AND j.album IN (SELECT id FROM albums)`).bind(JSON.stringify(photos)),
+		env.DB.prepare(`DELETE FROM favorites WHERE photo_id IN (SELECT ${col(0)} FROM json_each(?1))
+			AND folder_id IS NOT (SELECT a.folder_id FROM photos p JOIN albums a ON a.id = p.album_id WHERE p.id = favorites.photo_id)`)
+			.bind(JSON.stringify(photos)),
+		env.DB.prepare(`UPDATE albums SET cover_photo_id = NULL WHERE cover_photo_id IN (SELECT ${col(0)} FROM json_each(?1))
+			AND id IS NOT (SELECT album_id FROM photos WHERE id = albums.cover_photo_id)`).bind(JSON.stringify(photos)),
+		env.DB.prepare(`INSERT OR IGNORE INTO favorites (folder_id, photo_id, client, name, created_at)
+			SELECT a.folder_id, p.id, ${col(2)}, ${col(3)}, COALESCE(${col(4)}, CURRENT_TIMESTAMP)
+			FROM json_each(?1) CROSS JOIN photos p ON p.id = ${col(1)} JOIN albums a ON a.id = p.album_id AND a.folder_id = ${col(0)}
+			WHERE typeof(${col(2)}) = 'text' AND length(${col(2)}) <= 64`).bind(JSON.stringify(favorites)),
+		env.DB.prepare(`WITH j(album, photo) AS MATERIALIZED (SELECT ${col(0)}, ${col(1)} FROM json_each(?1))
+			UPDATE albums SET cover_photo_id = j.photo FROM j WHERE albums.id = j.album AND albums.cover_photo_id IS NULL
+				AND EXISTS (SELECT 1 FROM photos p WHERE p.id = j.photo AND p.album_id = j.album)`).bind(JSON.stringify(covers)),
+	]);
+	return json({ ok: true });
 }
 
 async function photoIds(request) {

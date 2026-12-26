@@ -172,6 +172,15 @@ try {
 	const client = 'TestClient' + 'abcdef';
 	await req(`/api/f/${folder.token}/favorites`, { method: 'POST', body: { client, key: p4.data.key, on: true, name: 'Tester' }, jar: 'visitor' });
 	check('favourite saved', (await req(`/api/f/${folder.token}/favorites?client=${client}`, { jar: 'visitor' })).data?.keys?.length === 1);
+	// Deleted and brought back, as a photo and with its whole album: the favourite and its name are still there.
+	const picks = async () => (await admin(`folders/${folder.id}/favorites`)).data?.photos?.map(p => `${p.key} ${p.clients}`).join();
+	const pickedBefore = await picks();
+	const favDeleted = await admin('photos/delete', { method: 'POST', body: { ids: [p4.data.id] } });
+	const picksGone = await picks();
+	const favUndone = await admin('trash/restore', { method: 'POST', body: { ids: favDeleted.data?.trash } });
+	check('undo brings a favourite back with its photo', pickedBefore.includes('Tester') && picksGone === '' && favUndone.data?.restored === 1 && (await picks()) === pickedBefore, `${pickedBefore} / ${await picks()}`);
+	const albumGone = await admin(`albums/${inf.id}`, { method: 'DELETE' });
+	check('and with its album', (await admin(`trash/${albumGone.data?.trash}/restore`, { method: 'POST' })).status === 200 && (await picks()) === pickedBefore, await picks());
 	await admin(`albums/${inf.id}`, { method: 'PATCH', body: { folder_id: null, hidden: true } });
 	check('favourites go when the album leaves the folder', (await admin(`folders/${folder.id}/favorites`)).data?.photos?.length === 0);
 	await admin(`albums/${inf.id}`, { method: 'PATCH', body: { folder_id: folder.id, hidden: false } });
@@ -243,6 +252,13 @@ try {
 	const bulkTrash = st.trash.filter(t => t.kind === 'photo' && t.title?.startsWith(`bulk-${stamp}-`));
 	check(`delete ${N - 100} photos in one request`, deleted.data?.deleted === N - 100 && bulkTrash.length === N - 100
 		&& st.albums.find(a => a.id === bulkA.id)?.count === 0 && st.albums.find(a => a.id === bulkB.id)?.count === 100, JSON.stringify(deleted.data));
+	const undone = await admin('trash/restore', { method: 'POST', body: { ids: deleted.data.trash } });
+	check('undo brings them all back in one request, in their order', undone.data?.restored === N - 100 && (await photosOf(bulkA.id)).join() === rest.join(), JSON.stringify(undone.data));
+	const back2 = await admin('photos/unmove', { method: 'POST', body: moved.data.undo });
+	check('the move is taken back, to the same places', back2.status === 200 && (await photosOf(bulkA.id)).join() === reversed.join() && (await photosOf(bulkB.id)).length === 0);
+	await admin('photos/move', { method: 'POST', body: { ids: moving, album_id: bulkB.id } });
+	const deleted2 = await admin('photos/delete', { method: 'POST', body: { ids: rest } });
+	bulkTrash.splice(0, bulkTrash.length, ...deleted2.data.trash.map(id => ({ id })));
 	check('one of them restores', (await admin(`trash/${bulkTrash[0].id}/restore`, { method: 'POST' })).status === 200
 		&& (await photosOf(bulkA.id)).length === 1);
 	console.log(`      (reorder ${reorderMs} ms, move ${moveMs} ms, delete ${deleteMs} ms)`);

@@ -19,7 +19,7 @@ function folderMeta(f, albums) {
 		f.last_viewed_at ? `opened ${timeAgo(Date.parse(f.last_viewed_at.replace(' ', 'T') + 'Z'))}` : 'not opened yet',
 		f.favorites && `♥ ${f.favorites}`,
 		f.has_password && 'password',
-		f.expires_at && (f.expires_at < today ? 'expired' : `until ${f.expires_at}`),
+		f.expires_at && (f.expires_at < today ? 'expired' : `until ${esc(dayText(f.expires_at))}`),
 		f.downloads_off && 'downloads off',
 	].filter(Boolean).join(' · ');
 }
@@ -166,7 +166,6 @@ function bindSearch(name) {
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // Same as on the public pages: the bucket's own domain when IMG_URL is set, originals always through /img.
 const img = (key, size) => (S?.img && size !== 'o' ? `${S.img}/${key}/${size}` : `/img/${key}/${size}`);
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 class LoginNeeded extends Error {}
 
@@ -187,15 +186,9 @@ async function api(path, { method = 'GET', body } = {}) {
 	return data;
 }
 
-function toast(message) {
-	const el = Object.assign(document.createElement('div'), { className: 'toast', textContent: message });
-	document.body.appendChild(el);
-	setTimeout(() => el.remove(), 3500);
-}
-
 // Runs an action and reports errors, so every button handler stays short.
 async function run(fn) {
-	try { await fn(); } catch (e) { if (!(e instanceof LoginNeeded)) toast(e.message); }
+	try { await fn(); } catch (e) { if (!(e instanceof LoginNeeded)) toast(e.message, { long: true }); }
 }
 
 /* Login */
@@ -206,9 +199,10 @@ function renderLogin() {
 		<main class="notice">
 			<form class="login" id="login">
 				<h1>Admin</h1>
-				<input class="field" type="password" id="password" autocomplete="current-password" placeholder="Password" required autofocus>
+				<label class="form-field"><span>Password</span>
+					<input class="field" type="password" id="password" autocomplete="current-password" aria-describedby="login-error" required autofocus></label>
 				<button class="btn-outline" type="submit">Log in</button>
-				<p class="login-error" id="login-error"></p>
+				<p class="login-error" id="login-error" role="alert"></p>
 			</form>
 		</main>`;
 	document.getElementById('login').addEventListener('submit', async e => {
@@ -269,10 +263,10 @@ function renderInvite(token) {
 			<form class="login" id="invite">
 				<h1>Choose a password</h1>
 				<p>For the admin of this gallery. At least 12 characters; a few words in a row are easy to remember.</p>
-				<input class="field" type="password" id="invite-password" minlength="12" maxlength="200" autocomplete="new-password"
-					placeholder="New password" aria-label="New password" required autofocus>
-				<input class="field" type="password" id="invite-repeat" maxlength="200" autocomplete="new-password"
-					placeholder="Repeat password" aria-label="Repeat password" required>
+				<label class="form-field"><span>New password</span>
+					<input class="field" type="password" id="invite-password" minlength="12" maxlength="200" autocomplete="new-password" required autofocus></label>
+				<label class="form-field"><span>Repeat password</span>
+					<input class="field" type="password" id="invite-repeat" maxlength="200" autocomplete="new-password" required></label>
 				<label class="check"><input type="checkbox" id="invite-show"> Show</label>
 				<button class="btn-outline" type="submit">Save and log in</button>
 				<p class="login-error" id="invite-error" role="alert"></p>
@@ -358,22 +352,6 @@ function bindHeader() {
 
 /* Storage used in R2: counted once a day, after trash was removed for good, and on Recount */
 
-// Decimal units like Cloudflare's dashboard and the billing: 1 GB = 1,000,000,000 bytes.
-function formatBytes(bytes, digits = 1) {
-	const gb = bytes / 1e9;
-	if (gb >= 1) return `${gb.toFixed(digits)} GB`;
-	return `${Math.round(bytes / 1e6)} MB`;
-}
-
-function timeAgo(ms) {
-	const min = Math.floor((Date.now() - ms) / 60000);
-	if (min < 1) return 'just now';
-	if (min < 60) return `${min}min ago`;
-	const h = Math.floor(min / 60);
-	if (h < 24) return `${h}h ago`;
-	return `${Math.floor(h / 24)}d ago`;
-}
-
 let counting = null; // the recount that is running, if any
 let recountFailed = false;
 
@@ -451,8 +429,12 @@ async function recountClicked() {
 	if (!r) return toast('Could not count the storage. Try again in a moment.');
 	if (r.leftover?.files) {
 		const found = `${plural(r.leftover.files, 'file')} (${formatBytes(r.leftover.bytes)})`;
-		const ask = `Left over from uploads that never finished: ${found}. They are over a day old and belong to no photo in an album or in the trash.\n\nRemove them for good?`;
-		if (confirm(ask)) {
+		if (await ask({
+			title: `Remove ${found} for good?`,
+			text: 'They are left over from uploads that never finished. They are over a day old and belong to no photo in an album or in the trash.',
+			action: 'Remove',
+			danger: true,
+		})) {
 			const cleaned = await recount({ clean: true });
 			toast(cleaned ? `Removed ${plural(cleaned.removed, 'leftover file')}` : 'Could not remove them. Try again in a moment.');
 		}
@@ -549,7 +531,7 @@ function coverChooser(kind, id, selectedIds, shownKey, albums) {
 				${multi ? `<em class="cover-count">${selectedIds.length} of ${HOME_COVERS}, one at random on each visit</em>` : ''}
 				<small>Change</small></summary>
 			${multi ? '<div class="cover-thumbs cover-chosen"></div>' : ''}
-			<select class="field cover-album">
+			<select class="field cover-album" aria-label="Album to choose from">
 				${albums.map(a => `<option value="${a.id}">${esc(a.title)} (${plural(a.count, 'photo')})</option>`).join('')}
 			</select>
 			<div class="cover-thumbs cover-photos"><p class="admin-hint">Loading…</p></div>
@@ -774,26 +756,88 @@ function bindTrash() {
 	});
 	app.querySelectorAll('[data-trash] [data-purge]').forEach(btn => {
 		btn.onclick = () => run(async () => {
-			if (!confirm('Delete this album and its photos for good? This cannot be undone.')) return;
-			await api(`trash/${btn.closest('[data-trash]').dataset.trash}`, { method: 'DELETE' });
+			const item = S.trash.find(t => t.id === Number(btn.closest('[data-trash]').dataset.trash));
+			if (!(await ask({
+				title: `Delete "${item.title}" for good?`,
+				text: `Its ${plural(item.photos, 'photo')} cannot be brought back.`,
+				action: 'Delete',
+				danger: true,
+			}))) return;
+			clearToast(); // an "Undo" on it would offer what is gone
+			await api(`trash/${item.id}`, { method: 'DELETE' });
+			toast('Deleted for good');
 			await refresh();
 		});
 	});
 	const empty = app.querySelector('[data-trash-empty]');
 	if (empty) empty.onclick = () => run(async () => {
-		if (!confirm(`Remove everything in the trash (${plural(S.trash.length, 'item')}) for good? This cannot be undone.`)) return;
-		// A big trash is emptied in parts, one request each; the button shows how much is left.
+		const total = S.trash.length;
+		if (!(await ask({
+			title: `Delete ${plural(total, 'item')} for good?`,
+			text: 'Everything in the trash is removed, photos and albums. They cannot be brought back.',
+			action: 'Delete',
+			danger: true,
+		}))) return;
+		clearToast();
+		// A big trash is emptied in parts, one request each.
+		empty.disabled = true;
+		const job = startJob('Deleting', total);
+		let left = total;
 		try {
-			for (let r = { left: 1, removed: 1 }; r.left && r.removed;) {
-				empty.disabled = true;
+			for (let r = { left: 1, removed: 1 }; r.left && r.removed && !job.stopped;) {
 				r = await api('trash', { method: 'DELETE' });
-				if (r.left) empty.textContent = `Emptying, ${plural(r.left, 'item')} left…`;
+				left = r.left;
+				job.update(Math.max(0, total - left));
 			}
+			toast(left ? `Stopped: ${plural(left, 'item')} still in the trash` : 'The trash is empty');
 		} finally {
+			job.end();
 			await refresh();
 		}
 	});
 }
+
+/* Undo: the message after a delete, a move or a sort takes it back */
+
+// The album page that is open, so "Undo" can bring its photos back without drawing the page anew (a form being
+// filled in and a running upload stay).
+let openAlbum = null; // { id, grid, reload }
+
+// Only one delete or move of photos at a time, also when the admin goes to another page meanwhile.
+let working = false;
+
+// Shows what changed on the server, wherever the admin is by now. Any open album is read again: photos may have
+// come back to it, or left it.
+async function showChanged() {
+	if (openAlbum?.grid.isConnected) {
+		S = await api('state');
+		await openAlbum.reload();
+	} else await refresh();
+}
+
+const undoDelete = trash => run(async () => {
+	let restored = 0;
+	try {
+		for (let i = 0; i < trash.length; i += PHOTOS_PER_REQUEST) {
+			restored += (await api('trash/restore', { method: 'POST', body: { ids: trash.slice(i, i + PHOTOS_PER_REQUEST) } })).restored;
+		}
+	} finally {
+		// Also after an error partway: the parts before it are back.
+		await showChanged();
+	}
+	toast(restored === trash.length ? `${plural(restored, 'photo')} restored`
+		: restored ? `${count(restored)} of ${plural(trash.length, 'photo')} restored` : 'Could not be restored: the photos or their album are gone');
+});
+
+// moves: what each part of the move answered; the last part goes back first.
+const undoMove = moves => run(async () => {
+	try {
+		for (const m of [...moves].reverse()) await api('photos/unmove', { method: 'POST', body: m.undo });
+	} finally {
+		await showChanged();
+	}
+	toast('Moved back');
+});
 
 // Copy link and QR code buttons next to a link field.
 function bindLinks() {
@@ -824,29 +868,31 @@ function renderMain() {
 			<h2 class="admin-h">Site name</h2>
 			<p class="admin-hint">Shown on every cover, in the footer, the browser tab and link previews.</p>
 			<form class="inline-form" id="site-name">
-				<input class="field" id="site-name-value" value="${esc(S.photographer)}" maxlength="60" required>
+				<label class="form-field"><span>Name</span>
+					<input class="field" id="site-name-value" value="${esc(S.photographer)}" maxlength="60" required></label>
 				<button class="btn-small" type="submit">Save</button>
 			</form>
 			<p class="admin-hint" id="storage">${storageLine(S.storage)}</p>
 			<label class="check"><input type="checkbox" id="strip-gps"${S.stripGps ? ' checked' : ''}>
 				Remove GPS location from originals when uploading (JPEG)</label>
 			<form class="inline-form" id="watermark">
-				<input class="field" id="watermark-text" value="${esc(S.watermark)}" maxlength="60" placeholder="Watermark, e.g. © ${esc(S.photographer)}">
+				<label class="form-field"><span>Watermark</span>
+					<input class="field" id="watermark-text" value="${esc(S.watermark)}" maxlength="60" placeholder="© ${esc(S.photographer)}"></label>
 				<button class="btn-small" type="submit">Save</button>
 			</form>
-			<p class="admin-hint">Watermark: drawn on the display copy of photos uploaded from now on, not on thumbnails or originals. Leave empty for none.</p>
+			<p class="admin-hint">Drawn on the display copy of photos uploaded from now on, not on thumbnails or originals. Leave empty for none.</p>
 			<p class="admin-hint">Lost a phone or laptop that was logged in?
 				<button type="button" class="link-btn" id="logout-all">Log out on all devices</button></p>
 			${S.ownPassword && !S.asOwner ? `
 			<p class="admin-hint">Admin password:
 				<button type="button" class="link-btn" id="change-password" aria-expanded="false" aria-controls="account-password">Change password</button></p>
 			<form class="password-form" id="account-password" hidden>
-				<input class="field" type="password" id="current-password" maxlength="200" autocomplete="current-password"
-					placeholder="Current password" aria-label="Current password" required>
-				<input class="field" type="password" id="account-new" minlength="12" maxlength="200" autocomplete="new-password"
-					placeholder="New (12+ characters)" aria-label="New password, at least 12 characters" required>
-				<input class="field" type="password" id="account-repeat" maxlength="200" autocomplete="new-password"
-					placeholder="Repeat new password" aria-label="Repeat new password" required>
+				<label class="form-field"><span>Current password</span>
+					<input class="field" type="password" id="current-password" maxlength="200" autocomplete="current-password" required></label>
+				<label class="form-field"><span>New password, at least 12 characters</span>
+					<input class="field" type="password" id="account-new" minlength="12" maxlength="200" autocomplete="new-password" required></label>
+				<label class="form-field"><span>Repeat new password</span>
+					<input class="field" type="password" id="account-repeat" maxlength="200" autocomplete="new-password" required></label>
 				<label class="check"><input type="checkbox" id="account-show"> Show</label>
 				<button class="btn-small" type="submit">Save password</button>
 				<button class="btn-small" type="button" id="account-cancel">Cancel</button>
@@ -859,7 +905,7 @@ function renderMain() {
 					<span class="folder-name">Home</span>
 					<span class="folder-meta">${plural(publicAlbums.length, 'album')}</span>
 				</div>
-				<input class="field link-field" readonly value="${esc(location.origin + '/')}">
+				<input class="field link-field" readonly aria-label="Link" value="${esc(location.origin + '/')}">
 				<div class="row-actions">
 					<button class="btn-small" data-copy>Copy link</button>
 					<button class="btn-small" data-qr="${esc(S.photographer)}">QR code</button>
@@ -870,23 +916,26 @@ function renderMain() {
 
 			<h2 class="admin-h">Albums</h2>
 			<form class="inline-form" id="new-album">
-				<input class="field" id="album-title" placeholder="New album title" maxlength="120" required>
-				<input class="field" id="album-date" type="date" value="${today}">
-				${whereSelect('album-where', 'hidden')}
+				<label class="form-field"><span>New album</span>
+					<input class="field" id="album-title" maxlength="120" required></label>
+				<label class="form-field"><span>Date</span>
+					<input class="field" id="album-date" type="date" value="${today}"></label>
+				<label class="form-field"><span>Shown on</span>
+					${whereSelect('album-where', 'hidden')}</label>
 				<button class="btn-small" type="submit">Create</button>
 			</form>
-			${S.albums.length ? `<input class="field list-search" id="albums-search" type="search" placeholder="Search albums" value="${esc(queries.albums)}">` : ''}
+			${S.albums.length ? `<input class="field list-search" id="albums-search" type="search" placeholder="Search albums" aria-label="Search albums" value="${esc(queries.albums)}">` : ''}
 			<p class="admin-hint" id="albums-empty" hidden>No albums match.</p>
 			${S.albums.length > 1 ? '<p class="admin-hint">Drag ⠿ to set the order albums appear in.</p>' : ''}
 			<ul class="folder-list" id="albums-list">
 				${S.albums.map(a => `
-					<li class="album-row" data-id="${a.id}" data-search="${esc(searchText(`${a.title} ${a.date || ''} ${whereLabel(a)}`))}">
+					<li class="album-row" data-id="${a.id}" data-search="${esc(searchText(`${a.title} ${a.date ? `${a.date} ${dayText(a.date)}` : ''} ${whereLabel(a)}`))}">
 						${gripHtml}
 						<a class="album-thumb" href="#album/${a.id}">${a.cover ? `<img src="${img(a.cover, 't')}" alt="">` : ''}</a>
 						<div class="folder-info">
 							<a class="folder-name" href="#album/${a.id}">${esc(a.title)}</a>
 							<span class="folder-meta">${[
-								a.date && esc(a.date),
+								a.date && esc(dayText(a.date)),
 								plural(a.count, 'photo'),
 								esc(whereLabel(a)),
 								plural(a.views, 'view'),
@@ -903,7 +952,7 @@ function renderMain() {
 
 			<h2 class="admin-h">Private folders</h2>
 			<p class="admin-hint">People you share a folder with see its name on the cover, so name it for them. Anyone with a folder link can open it, unless you set a password. Photos go into albums: edit a folder and use + New album, or move an existing album in from its settings.</p>
-			${S.folders.length ? `<input class="field list-search" id="folders-search" type="search" placeholder="Search folders or their albums" value="${esc(queries.folders)}">` : ''}
+			${S.folders.length ? `<input class="field list-search" id="folders-search" type="search" placeholder="Search folders or their albums" aria-label="Search folders or their albums" value="${esc(queries.folders)}">` : ''}
 			<p class="admin-hint" id="folders-empty" hidden>No folders match.</p>
 			<ul class="folder-list" id="folders-list">
 				${S.folders.map(f => {
@@ -924,7 +973,8 @@ function renderMain() {
 				}).join('') || '<li class="admin-hint">No folders yet.</li>'}
 			</ul>
 			<form class="inline-form" id="new-folder">
-				<input class="field" id="folder-title" placeholder="New folder, e.g. a name or an event" maxlength="120" required>
+				<label class="form-field"><span>New folder</span>
+					<input class="field" id="folder-title" placeholder="A name or an event" maxlength="120" required></label>
 				<button class="btn-small" type="submit">Create folder</button>
 			</form>
 
@@ -980,7 +1030,7 @@ function renderMain() {
 	});
 
 	document.getElementById('logout-all').onclick = () => run(async () => {
-		if (!confirm('Log out on every device, including this one?')) return;
+		if (!(await ask({ title: 'Log out on every device?', text: 'This one too.', action: 'Log out' }))) return;
 		await api('logout-all', { method: 'POST' });
 		renderLogin();
 	});
@@ -1057,7 +1107,7 @@ function renderFolder(id) {
 
 			<h2 class="admin-h">Link <span class="folder-meta">${folderMeta(f, albums)}</span></h2>
 			<div class="folder-row link-row">
-				<input class="field link-field" readonly value="${esc(`${location.origin}/f/${f.token}`)}">
+				<input class="field link-field" readonly aria-label="Link" value="${esc(`${location.origin}/f/${f.token}`)}">
 				<div class="row-actions">
 					<button class="btn-small" data-copy>Copy link</button>
 					<button class="btn-small" data-qr="${esc(f.title)}">QR code</button>
@@ -1074,8 +1124,8 @@ function renderFolder(id) {
 					<label class="setting" title="Off hides the buttons and blocks the full-size originals; photos on screen can still be saved"><input type="checkbox" data-setting="downloads"${f.downloads_off ? '' : ' checked'}> Allow downloads</label>
 				</div>
 				<form class="password-form" id="password-form" hidden>
-					<input class="field" type="password" id="new-password" minlength="4" maxlength="100" autocomplete="new-password"
-						placeholder="New password, at least 4 characters" aria-label="New password" required>
+					<label class="form-field"><span>New password, at least 4 characters</span>
+						<input class="field" type="password" id="new-password" minlength="4" maxlength="100" autocomplete="new-password" required></label>
 					<label class="check"><input type="checkbox" id="show-password"> Show</label>
 					<button class="btn-small" type="submit">Save password</button>
 					<button class="btn-small" type="button" id="password-cancel">Cancel</button>
@@ -1088,7 +1138,8 @@ function renderFolder(id) {
 
 			<h2 class="admin-h">Albums <span class="folder-meta">${plural(albums.length, 'album')}</span></h2>
 			<form class="inline-form" id="new-album">
-				<input class="field" id="album-title" placeholder="New album in this folder" maxlength="120" required>
+				<label class="form-field"><span>New album in this folder</span>
+					<input class="field" id="album-title" maxlength="120" required></label>
 				<button class="btn-small" type="submit">+ New album</button>
 			</form>
 			<ul class="folder-list">
@@ -1097,7 +1148,7 @@ function renderFolder(id) {
 						<a class="album-thumb" href="#album/${a.id}">${a.cover ? `<img src="${img(a.cover, 't')}" alt="">` : ''}</a>
 						<div class="folder-info">
 							<a class="folder-name" href="#album/${a.id}">${esc(a.title)}</a>
-							<span class="folder-meta">${[a.date && esc(a.date), plural(a.count, 'photo'), plural(a.views, 'view'), plural(a.downloads, 'download'), a.downloads_off && 'downloads off'].filter(Boolean).join(' · ')}</span>
+							<span class="folder-meta">${[a.date && esc(dayText(a.date)), plural(a.count, 'photo'), plural(a.views, 'view'), plural(a.downloads, 'download'), a.downloads_off && 'downloads off'].filter(Boolean).join(' · ')}</span>
 						</div>
 						<div class="row-actions">
 							<a class="btn-small" href="#album/${a.id}">Edit</a>
@@ -1108,7 +1159,7 @@ function renderFolder(id) {
 
 			<h2 class="admin-h">Danger zone</h2>
 			<button class="btn-small danger" data-act="delete">Delete folder</button>
-			<p class="admin-hint">Its albums and photos are kept: they become hidden albums.</p>
+			<p class="admin-hint">Its albums and photos are kept: they become hidden albums. Its link, its password and the favourites people picked in it are gone for good.</p>
 		</main>`;
 
 	bindHeader();
@@ -1140,12 +1191,24 @@ function renderFolder(id) {
 		btn.onclick = () => run(async () => {
 			const act = btn.dataset.act;
 			if (act === 'relink') {
-				if (!confirm(`Make a new link for "${f.title}"? The old link stops working.`)) return;
+				if (!(await ask({
+					title: `Make a new link for "${f.title}"?`,
+					text: 'The old link stops working for everyone who has it.',
+					action: 'Make new link',
+					danger: true,
+				}))) return;
 				await api(`folders/${id}`, { method: 'PATCH', body: { relink: true } });
 			}
 			if (act === 'delete') {
-				if (!confirm(`Delete folder "${f.title}"? Its albums become hidden (not deleted).`)) return;
+				if (!(await ask({
+					title: `Delete the folder "${f.title}"?`,
+					text: `Its link stops working${f.favorites ? `, and the favourites people picked (${plural(f.favorites, 'photo')}) are gone for good` : ''}.`
+						+ (albums.length ? ` ${albums.length === 1 ? 'Its album is' : `Its ${plural(albums.length, 'album')} are`} kept, hidden.` : ''),
+					action: 'Delete',
+					danger: true,
+				}))) return;
 				await api(`folders/${id}`, { method: 'DELETE' });
+				toast('Folder deleted');
 				location.hash = '';
 				return;
 			}
@@ -1155,7 +1218,12 @@ function renderFolder(id) {
 				return;
 			}
 			if (act === 'nopassword') {
-				if (!confirm(`Remove the password? Anyone with the link can open "${f.title}" again.`)) return;
+				if (!(await ask({
+					title: `Remove the password of "${f.title}"?`,
+					text: 'Anyone with the link can open it then. The old password cannot be brought back, only a new one set.',
+					action: 'Remove',
+					danger: true,
+				}))) return;
 				await api(`folders/${id}`, { method: 'PATCH', body: { password: null } });
 			}
 			if (act === 'noexpiry') await api(`folders/${id}`, { method: 'PATCH', body: { expires_at: null } });
@@ -1170,7 +1238,11 @@ function renderFolder(id) {
 	pwForm.onsubmit = e => {
 		e.preventDefault();
 		run(async () => {
-			if (f.has_password && !confirm(`Change the password of "${f.title}"? Anyone who opened it with the old one must enter the new one.`)) return;
+			if (f.has_password && !(await ask({
+				title: `Change the password of "${f.title}"?`,
+				text: 'Everyone who opened it with the old one has to enter the new one.',
+				action: 'Change',
+			}))) return;
 			await api(`folders/${id}`, { method: 'PATCH', body: { password: pwInput.value } });
 			toast('Password set');
 			await refresh();
@@ -1233,8 +1305,8 @@ async function renderAlbum(id) {
 				<input class="field" id="date" type="date" value="${esc(a.date || '')}">
 				<label class="label" for="where">Shown on</label>
 				${whereSelect('where', whereValue(a))}
-				<label class="check"><input type="checkbox" id="downloads"${a.downloads_off ? '' : ' checked'}> Allow downloads
-					<small>(off hides the buttons and blocks the full-size original and its zoom; photos on screen can still be saved)</small></label>
+				<label class="check"><input type="checkbox" id="downloads"${a.downloads_off ? '' : ' checked'}>
+					<span>Allow downloads <small>(off hides the buttons and blocks the full-size original and its zoom; photos on screen can still be saved)</small></span></label>
 				${folderOf(a.folder_id)?.downloads_off ? `<p class="admin-hint">Downloads are off for its folder "${esc(folderOf(a.folder_id).title)}", which blocks them here too.</p>` : ''}
 				<div class="row-actions">
 					<button class="btn-small" type="submit">Save details</button>
@@ -1256,7 +1328,7 @@ async function renderAlbum(id) {
 			<div class="select-bar" id="select-bar" hidden>
 				<span id="select-count">Tap photos to select</span>
 				<button type="button" class="link-btn" id="select-all">Select all</button>
-				<select class="field" id="move-to">
+				<select class="field" id="move-to" aria-label="Move to album">
 					<option value="">Move to album…</option>
 					${S.albums.filter(x => x.id !== id).map(x => `<option value="${x.id}">${esc(x.title)} (${esc(whereLabel(x))})</option>`).join('')}
 				</select>
@@ -1301,13 +1373,33 @@ async function renderAlbum(id) {
 		coverId = photoId;
 		grid.querySelectorAll('.photo-cell').forEach(x => x.classList.toggle('selected', Number(x.dataset.id) === photoId));
 	};
+	// These three do nothing once another page is open: an upload, a delete or a move goes on there, and that page may
+	// have elements of the same names.
 	const drawCoverRow = () => {
+		if (!grid.isConnected) return;
 		document.getElementById('album-cover').innerHTML = coverPicker('album', id, [coverId], inOrder());
 		bindCoverPickers(setCover);
 	};
 	drawCoverRow();
+	// The photos as they are on the server, after an undo.
+	const reload = async () => {
+		const before = new Set(photos.map(p => p.id));
+		const now = await api(`albums/${id}`);
+		if (!grid.isConnected) return;
+		// An upload may have saved photos while this was read: they stay, at the end.
+		const known = new Set(now.photos.map(p => p.id));
+		const added = photos.filter(p => !before.has(p.id) && !known.has(p.id));
+		photos.splice(0, photos.length, ...now.photos, ...added);
+		coverId = now.album.cover_photo_id || photos[0]?.id;
+		grid.innerHTML = photos.map(cell).join('');
+		drawCoverRow();
+		updateCount();
+		showPicked();
+	};
+	openAlbum = { id, grid, reload };
 	// Photo count with how many are landscape and portrait, to help mix them when ordering.
 	const updateCount = () => {
+		if (!grid.isConnected) return;
 		const list = inOrder();
 		const wide = list.filter(p => p.w > p.h).length;
 		const tall = list.filter(p => p.h > p.w).length;
@@ -1341,13 +1433,21 @@ async function renderAlbum(id) {
 		const current = [...grid.children].map(el => Number(el.dataset.id));
 		const dated = current.filter(pid => byId.get(pid)?.taken_at);
 		if (!dated.length) return toast('No dates found. Dates are read from JPEG photos uploaded from now on.');
-		if (!confirm('Sort the photos by date taken? This replaces the current order.')) return;
 		dated.sort((x, y) => byId.get(x).taken_at.localeCompare(byId.get(y).taken_at));
 		const ids = [...dated, ...current.filter(pid => !byId.get(pid)?.taken_at)];
+		// A second click must not replace the "Undo" of the first with one that changes nothing.
+		if (ids.join() === current.join()) {
+			if (!toast.el?.childElementCount) toast('Already sorted by date taken');
+			return;
+		}
 		await saveOrder(ids);
 		ids.forEach(pid => grid.appendChild(grid.querySelector(`[data-id="${pid}"]`)));
 		drawCoverRow();
-		toast('Sorted by date taken');
+		toast('Sorted by date taken', { undo: () => run(async () => {
+			await saveOrder(current);
+			await showChanged();
+			toast('Back in the order before');
+		}) });
 	});
 
 	// Takes photos off this page after a delete or a move.
@@ -1367,6 +1467,7 @@ async function renderAlbum(id) {
 	const bar = document.getElementById('select-bar');
 	const picked = () => [...grid.querySelectorAll('.photo-cell.picked')].map(el => Number(el.dataset.id));
 	const showPicked = () => {
+		if (!grid.isConnected) return;
 		const n = picked().length;
 		document.getElementById('select-count').textContent = n ? `${plural(n, 'photo')} selected` : 'Tap photos to select';
 	};
@@ -1384,34 +1485,48 @@ async function renderAlbum(id) {
 	};
 	// A big selection goes to the server in parts (its limit per request, see PHOTOS_PER_REQUEST there), in
 	// order. Each part is done completely or not at all and leaves the page as soon as it is done, so after an
-	// error partway the page shows exactly what is left. The select bar shows how far it is.
-	let working = false;
+	// error or Cancel partway the page shows exactly what is left. Answers what the server said to each part, and
+	// what to tell: "5 photos", or "1,000 of 5,000 photos" with the reason; null when nothing was done.
 	const inParts = async (ids, doing, send) => {
-		if (working) return toast('Wait for the current action to finish');
+		if (working) {
+			toast('Wait for the current action to finish');
+			return null;
+		}
 		working = true;
+		const job = ids.length > PHOTOS_PER_REQUEST ? startJob(doing, ids.length) : null;
+		const answers = [];
+		let done = 0;
+		let reason = '';
 		try {
-			for (let i = 0; i < ids.length; i += PHOTOS_PER_REQUEST) {
-				const part = ids.slice(i, i + PHOTOS_PER_REQUEST);
-				if (ids.length > PHOTOS_PER_REQUEST) {
-					document.getElementById('select-count').textContent = `${doing} ${i + part.length} / ${ids.length}…`;
-				}
-				await send(part);
+			while (done < ids.length && !job?.stopped) {
+				const part = ids.slice(done, done + PHOTOS_PER_REQUEST);
+				answers.push(await send(part));
+				done += part.length;
 				dropPhotos(part);
+				job?.update(done);
 			}
-			return true;
+		} catch (e) {
+			// What was done before stays done, and can be undone.
+			if (!done || e instanceof LoginNeeded) throw e;
+			reason = e.message;
 		} finally {
 			working = false;
+			job?.end();
 			showPicked();
 		}
+		// Finished on another page: that one may show these photos, or how many there are.
+		if (!grid.isConnected) await showChanged().catch(() => {});
+		return done ? { answers, what: done === ids.length ? plural(done, 'photo') : `${count(done)} of ${plural(ids.length, 'photo')}`, reason: reason && ` (${reason})` } : null;
 	};
-	document.getElementById('delete-selected').onclick = () => run(async () => {
-		const ids = picked();
-		if (!ids.length) return toast('Select photos first');
-		if (!confirm(`Delete ${plural(ids.length, 'photo')}? They stay in the trash for ${S.trashDays} days.`)) return;
-		if (await inParts(ids, 'Deleting', part => api('photos/delete', { method: 'POST', body: { ids: part } }))) {
-			toast(`${plural(ids.length, 'photo')} moved to the trash`);
-		}
+	const deletePhotos = ids => run(async () => {
+		const r = await inParts(ids, 'Deleting', part => api('photos/delete', { method: 'POST', body: { ids: part } }));
+		if (r) toast(`${r.what} moved to the trash${r.reason}`, { undo: () => undoDelete(r.answers.flatMap(x => x.trash)) });
 	});
+	document.getElementById('delete-selected').onclick = () => {
+		const ids = picked();
+		if (ids.length) deletePhotos(ids);
+		else toast('Select photos first');
+	};
 	document.getElementById('move-selected').onclick = () => run(async () => {
 		const chosen = new Set(picked());
 		const ids = inOrder().map(p => p.id).filter(pid => chosen.has(pid));
@@ -1419,9 +1534,8 @@ async function renderAlbum(id) {
 		if (!ids.length) return toast('Select photos first');
 		if (!target) return toast('Choose the album to move them to');
 		const name = S.albums.find(x => x.id === target)?.title || 'the album';
-		if (await inParts(ids, 'Moving', part => api('photos/move', { method: 'POST', body: { ids: part, album_id: target } }))) {
-			toast(`${plural(ids.length, 'photo')} moved to "${name}"`);
-		}
+		const r = await inParts(ids, 'Moving', part => api('photos/move', { method: 'POST', body: { ids: part, album_id: target } }));
+		if (r) toast(`${r.what} moved to "${name}"${r.reason}`, { undo: () => undoMove(r.answers) });
 	});
 
 	grid.addEventListener('click', e => {
@@ -1437,12 +1551,7 @@ async function renderAlbum(id) {
 			const list = inOrder();
 			previewPhotos(list, list.findIndex(p => p.id === photoId));
 		}
-		// One photo goes to the trash without asking: it can be restored from the main page.
-		if (e.target.closest('[data-delete]')) run(async () => {
-			await api('photos/delete', { method: 'POST', body: { ids: [photoId] } });
-			dropPhotos([photoId]);
-			toast('Moved to the trash');
-		});
+		if (e.target.closest('[data-delete]')) deletePhotos([photoId]);
 	});
 
 	document.getElementById('album-form').addEventListener('submit', e => {
@@ -1462,11 +1571,23 @@ async function renderAlbum(id) {
 		});
 	});
 
-	document.getElementById('delete-album').onclick = () => run(async () => {
-		if (!confirm(`Delete "${a.title}" and all ${grid.children.length} photos? You can restore it from the trash for ${S.trashDays} days.`)) return;
-		await api(`albums/${id}`, { method: 'DELETE' });
-		S = await api('state');
+	document.getElementById('delete-album').onclick = e => run(async () => {
+		if (busy || working) return toast('Wait until the upload, delete or move has finished');
+		const button = e.target;
+		button.disabled = true; // a second click would answer "Not found" in place of "Undo"
+		let trash;
+		try {
+			({ trash } = await api(`albums/${id}`, { method: 'DELETE' }));
+		} catch (error) {
+			button.disabled = false;
+			throw error;
+		}
 		location.hash = '';
+		toast(`"${a.title}" moved to the trash`, { undo: () => run(async () => {
+			await api(`trash/${trash}/restore`, { method: 'POST' });
+			await showChanged();
+			toast('Album restored');
+		}) });
 	});
 
 	const zone = document.getElementById('dropzone');
@@ -1547,6 +1668,7 @@ async function renderAlbum(id) {
 				if (p.error) { failed.push(`${files[i].name} (${p.error})`); return; }
 				added[i] = p;
 				finishOrder.push(p.id);
+				if (photos.some(x => x.id === p.id)) return; // read from the server already, by an undo meanwhile
 				photos.push(p);
 				if (!coverId) coverId = p.id;
 				if (here()) {
@@ -1601,7 +1723,7 @@ async function renderAlbum(id) {
 				try {
 					const moved = new Set(wanted);
 					await saveOrder([...inOrder().map(p => p.id).filter(pid => !moved.has(pid)), ...wanted]);
-					if (here()) wanted.forEach(pid => grid.appendChild(grid.querySelector(`[data-id="${pid}"]`)));
+					if (here()) wanted.map(pid => grid.querySelector(`[data-id="${pid}"]`)).filter(Boolean).forEach(el => grid.appendChild(el));
 				} catch (e) {
 					if (e instanceof LoginNeeded) stopped = true;
 					else orderNote = 'They are in the order they finished uploading, not the order chosen (the order could not be saved): drag them, or use Sort by date taken';
@@ -1626,7 +1748,7 @@ async function renderAlbum(id) {
 			// The storage line and its bar, the next time they show.
 			S.storageStale = true;
 		}
-		if (!here()) return toast(`"${a.title}": ${summary}`);
+		if (!here()) return toast(`"${a.title}": ${summary}`, { long: true });
 		input.value = '';
 		progress.textContent = summary;
 		drawCoverRow();

@@ -38,7 +38,7 @@ storage, and you get an [owner panel](#owner-panel) with storage limits, prices 
 | **Private folder page: cover, link, QR code, password, expiry, downloads, favourites, its albums** | **Album: upload, select to move or delete, reorder** |
 | ![Admin private folder](docs/screenshots/admin-folder.jpg) | ![Admin album editor](docs/screenshots/admin-album.jpg) |
 
-**Trash:** deleted photos and albums can be restored for 7 days.
+**Trash:** deleted photos and albums can be restored for 7 days, with their favourites and covers.
 
 ![Admin trash](docs/screenshots/admin-trash.jpg)
 
@@ -98,9 +98,12 @@ storage, and you get an [owner panel](#owner-panel) with storage limits, prices 
   and on the server). Photos uploaded before fingerprints existed are matched by file name and size.
 - Optional **watermark** text on the display copies of new uploads (thumbnails and originals stay clean).
 - **Select photos** in the album editor to **move** them to another album or **delete** many at once
-  (thousands too: they go in parts of 1,000, with progress).
-- **Trash:** deleted photos and albums stay **7 days** and can be restored, then they are removed for good
-  the next time the admin page is opened.
+  (thousands too: they go in parts of 1,000, with progress and **Cancel**).
+- **Trash:** deleted photos and albums stay **7 days** and can be restored, with their place, the favourites people
+  picked and the covers they were, then they are removed for good the next time the admin page is opened.
+- **Undo** for 5 seconds (or Ctrl+Z) after deleting photos or an album, moving photos or sorting by date. What cannot
+  be undone, or shuts people out, asks first: deleting from the trash, a new folder link, deleting a folder, changing
+  or removing a folder password, logging out everywhere.
 - **Remove GPS location** from originals before upload (on by default): blanks the location in EXIF and XMP,
   keeps the date and everything else.
 - **Private folders** to share with clients, friends or family: an unguessable link (`/f/<12 random characters>`), listed like
@@ -146,7 +149,7 @@ flowchart LR
 
 | Piece | What it does |
 |---|---|
-| `public/` | Static site served by Cloudflare Pages: one HTML shell for all public pages (`index.html`), the admin (`admin.html`), `app.js`, `admin.js`, `style.css`, fonts. Pages renders it in the browser. |
+| `public/` | Static site served by Cloudflare Pages: one HTML shell for all public pages (`index.html`), the admin (`admin.html`), `app.js`, `admin.js`, `ui.js` (messages, questions and dates for the admin and the owner panel), `style.css`, fonts. Pages renders it in the browser. |
 | `functions/api/[[path]].js` | JSON API. Public: `/api/home`, `/api/f/<token>`, `/api/album/<slug>`. Admin: everything under `/api/admin/*`. |
 | `functions/img/[[path]].js` | Serves photos from R2 at `/img/<key>/<t\|d\|o>` (thumb, display, original), with year-long immutable caching and an edge cache. `?dl` forces a download with the original file name. With an [image domain](#image-domain) set, only originals and downloads come through here. |
 | `public/_routes.json` | Runs Functions only on `/`, `/a/*`, `/api/*`, `/f/*` and `/img/*`; everything else is a static file, and unknown addresses get `404.html`. |
@@ -372,7 +375,7 @@ never removes anything; that confirmation is the only way such files are removed
 Download names come from the database, so they survive copies that drop R2 metadata.
 
 On the domain, set **Caching → Configuration → Browser Cache TTL** to **Respect Existing Headers**. Its default
-(4 hours) replaces the site's own `no-cache` on `app.js`, `admin.js` and `style.css`, so after a deploy an open
+(4 hours) replaces the site's own `no-cache` on the scripts and `style.css`, so after a deploy an open
 admin page could keep running the old code for hours.
 
 Once the custom domain works, send the old address there too: **Bulk Redirects** (account level) from
@@ -687,6 +690,7 @@ tinygallery/
     ├── index.html, app.js     public pages
     ├── admin.html, admin.js   admin panel
     ├── owner.html, owner.js   owner panel (several clients)
+    ├── ui.js                  shared by both: Undo, questions, long jobs, dates (raise ?v= in the two pages on changes)
     ├── style.css
     ├── fonts/                 Montserrat (SIL OFL)
     ├── vendor/                qrcode-generator (QR codes), client-zip (ZIP files), both MIT

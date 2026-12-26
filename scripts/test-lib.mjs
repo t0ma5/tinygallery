@@ -37,6 +37,11 @@ function fakeD1(db) {
 		const st = db.prepare(sql);
 		const reads = /^\s*SELECT\b/i.test(sql) || (/^\s*WITH\b/i.test(sql) && !/\b(UPDATE|INSERT|DELETE)\b/.test(sql));
 		if (reads) return { results: st.all(...args).map(r => ({ ...r })), meta: { changes: 0 } };
+		if (/\bRETURNING\b/.test(sql)) {
+			const results = st.all(...args).map(r => ({ ...r }));
+			d1.log.push({ sql, changes: results.length });
+			return { results, meta: { changes: results.length } };
+		}
 		const r = st.run(...args);
 		d1.log.push({ sql, changes: Number(r.changes) });
 		return { results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
@@ -254,6 +259,135 @@ export async function runLibChecks(check) {
 			&& g4.one('SELECT id FROM photos WHERE key = ?', key1).id === p1 && g4.one('SELECT photo_count AS n FROM albums').n === 2);
 	}
 
+	console.log('\nUndo: favourites, covers and places come back');
+	{
+		const g = await gallery();
+		const folder = (token, made) => Number(g.db.prepare('INSERT INTO folders (token, title, created_at) VALUES (?, ?, ?)').run(token, token, made).lastInsertRowid);
+		const f = folder('client', '2026-01-01 10:00:00');
+		const a = g.album('Session', 5, { folder: f });
+		const ids = g.ids(a);
+		const pick = (photo, client, name) => g.db.prepare("INSERT INTO favorites VALUES (?, ?, ?, ?, '2026-02-03 04:05:06')").run(f, photo, client, name);
+		pick(ids[1], 'c1', 'Anna');
+		pick(ids[1], 'c2', null);
+		pick(ids[3], 'c1', 'Anna');
+		const cover = (photo = ids[1]) => {
+			g.db.prepare('UPDATE albums SET cover_photo_id = ? WHERE id = ?').run(photo, a);
+			g.db.prepare('UPDATE folders SET cover_photo_id = ? WHERE id = ?').run(photo, f);
+		};
+		cover();
+		const look = () => JSON.stringify([g.all('SELECT * FROM photos ORDER BY id'), g.all('SELECT * FROM albums ORDER BY id'), g.all('SELECT * FROM folders ORDER BY id'),
+			g.all('SELECT * FROM favorites ORDER BY photo_id, client')]);
+		const before = look();
+		const post = (path, body) => g.req(`admin/${path}`, { method: 'POST', body });
+
+		const del = await post('photos/delete', { ids: [ids[1], ids[3], ids[4]] });
+		check('deleting answers the trash items', del.data.deleted === 3 && del.data.trash.length === 3 && g.one('SELECT favorite_count AS n FROM folders').n === 0
+			&& g.one('SELECT cover_photo_id AS c FROM albums').c === null, JSON.stringify(del.data));
+		const back = await post('trash/restore', { ids: del.data.trash });
+		check('undo brings back photos, order, favourites with names, both covers and all counts', back.data?.restored === 3 && look() === before, look());
+		check('undo is one batch', back.calls <= 3, `${back.calls} calls`);
+		check('a second undo does nothing', (await post('trash/restore', { ids: del.data.trash })).data?.restored === 0 && look() === before);
+		check('undo without ids is refused', (await post('trash/restore', { ids: [] })).status === 400);
+
+		const gone = await g.req(`admin/albums/${a}`, { method: 'DELETE' });
+		check('deleting an album answers its trash item', gone.data.trash > 0 && g.one('SELECT COUNT(*) AS n FROM favorites').n === 0);
+		const again = await g.req(`admin/trash/${gone.data.trash}/restore`, { method: 'POST' });
+		check('an album comes back with favourites and covers', again.status === 200 && look() === before, look());
+		check('restoring an album stays within the call limit', again.calls <= 6, `${again.calls} calls`);
+
+		// Another cover chosen meanwhile stays.
+		const d2 = await post('photos/delete', { ids: [ids[1]] });
+		cover(ids[0]);
+		await post('trash/restore', { ids: d2.data.trash });
+		check('a cover chosen since is kept', g.one('SELECT cover_photo_id AS c FROM albums').c === ids[0] && g.one('SELECT cover_photo_id AS c FROM folders').c === ids[0]
+			&& g.one('SELECT favorite_count AS n FROM folders').n === 3);
+		cover();
+
+		// Moved to an album outside the folder, and taken back.
+		const other = g.album('Elsewhere', 2);
+		const start = look();
+		const moved = await post('photos/move', { ids: [ids[3], ids[1]], album_id: other });
+		check('a move clears favourites and covers', moved.data.moved === 2 && g.one('SELECT favorite_count AS n FROM folders').n === 0 && g.one('SELECT cover_photo_id AS c FROM albums WHERE id = ?', a).c === null);
+		check('a move is taken back completely', (await post('photos/unmove', moved.data.undo)).status === 200 && look() === start, look());
+		check('a wrong unmove is refused', (await post('photos/unmove', { photos: [1], favorites: [], covers: [] })).status === 400
+			&& (await post('photos/unmove', {})).status === 400 && look() === start);
+		const m2 = await post('photos/move', { ids: [ids[1]], album_id: other });
+		await post('photos/delete', { ids: [ids[1]] });
+		check('taking back a move after the photo was deleted adds nothing', (await post('photos/unmove', m2.data.undo)).status === 200
+			&& !g.one('SELECT 1 AS x FROM photos WHERE id = ?', ids[1]) && !g.one('SELECT 1 AS x FROM favorites WHERE photo_id = ?', ids[1]));
+
+		// The folder is deleted and a new one gets its id: nothing of the old one may show up there.
+		const d3 = await post('photos/delete', { ids: [ids[3]] });
+		const whole = await g.req(`admin/albums/${a}`, { method: 'DELETE' });
+		await g.req(`admin/folders/${f}`, { method: 'DELETE' });
+		const stranger = folder('stranger', '2026-05-05 10:00:00');
+		check('(the new folder has the old id)', stranger === f);
+		await g.req(`admin/trash/${whole.data.trash}/restore`, { method: 'POST' });
+		check('an album is not restored into a new folder with the old id', g.one('SELECT folder_id AS f, hidden AS h FROM albums WHERE id = ?', a).f === null
+			&& g.one('SELECT hidden AS h FROM albums WHERE id = ?', a).h === 1);
+		g.db.prepare('UPDATE albums SET folder_id = ? WHERE id = ?').run(stranger, a);
+		await post('trash/restore', { ids: d3.data.trash });
+		check('old favourites do not appear in a new folder', g.one('SELECT COUNT(*) AS n FROM favorites').n === 0
+			&& Boolean(g.one('SELECT 1 AS x FROM photos WHERE id = ?', ids[3])));
+
+		// An item from an older version has none of the new fields.
+		const d4 = await post('photos/delete', { ids: [ids[0]] });
+		g.db.prepare("UPDATE trash SET data = json_remove(data, '$.favorites', '$.album_cover', '$.folder_cover', '$.album.folder_id', '$.album.folder_made') WHERE id = ?").run(d4.data.trash[0]);
+		check('a photo deleted by an older version restores', (await post('trash/restore', { ids: d4.data.trash })).data.restored === 1
+			&& g.one('SELECT album_id AS a FROM photos WHERE id = ?', ids[0])?.a === a);
+		const d5 = await g.req(`admin/albums/${a}`, { method: 'DELETE' });
+		g.db.prepare("UPDATE trash SET data = json_remove(data, '$.favorites', '$.folder_cover_key', '$.album.folder_made') WHERE id = ?").run(d5.data.trash);
+		check('an album deleted by an older version restores, in its folder', (await g.req(`admin/trash/${d5.data.trash}/restore`, { method: 'POST' })).status === 200
+			&& g.one('SELECT folder_id AS f FROM albums WHERE id = ?', a).f === stranger);
+
+		// The same older item, but its folder was deleted and a new one has its id.
+		const later = "datetime('now', '+1 hour')";
+		const d6 = await g.req(`admin/albums/${a}`, { method: 'DELETE' });
+		g.db.prepare("UPDATE trash SET data = json_remove(data, '$.album.folder_made') WHERE id = ?").run(d6.data.trash);
+		g.db.prepare(`UPDATE folders SET created_at = ${later} WHERE id = ?`).run(stranger);
+		await g.req(`admin/trash/${d6.data.trash}/restore`, { method: 'POST' });
+		check('an older item is not restored into a new folder with the old id', g.one('SELECT folder_id AS f FROM albums WHERE id = ?', a).f === null
+			&& g.one('SELECT hidden AS h FROM albums WHERE id = ?', a).h === 1);
+
+		// A new album with the id and address of the deleted one is not the photo's album. Also for an older item.
+		const d7 = await post('photos/delete', { ids: [ids[0], ids[2]] });
+		g.db.prepare("UPDATE trash SET data = json_remove(data, '$.album.made') WHERE id = ?").run(d7.data.trash[1]);
+		const { slug } = g.one('SELECT slug FROM albums WHERE id = ?', a);
+		const d8 = await g.req(`admin/albums/${a}`, { method: 'DELETE' });
+		g.db.prepare(`INSERT INTO albums (id, slug, title, created_at) VALUES (?, ?, 'Another', ${later})`).run(a, slug);
+		check('photos do not go into a new album with the old id and address', (await post('trash/restore', { ids: d7.data.trash })).data.restored === 0
+			&& g.one('SELECT COUNT(*) AS n FROM photos WHERE album_id = ?', a).n === 0);
+		g.db.prepare('DELETE FROM albums WHERE id = ?').run(a);
+		await g.req(`admin/trash/${d8.data.trash}/restore`, { method: 'POST' });
+		check('they do when the real album is back', (await post('trash/restore', { ids: d7.data.trash })).data.restored === 2);
+
+		// A move between two folders, taken back after things happened in the other one.
+		const f1 = folder('one', '2026-06-01 10:00:00');
+		const f2 = folder('two', '2026-06-02 10:00:00');
+		const from = g.album('From', 2, { folder: f1 });
+		const to = g.album('To', 1, { folder: f2 });
+		const [m] = g.ids(from);
+		const m3 = await post('photos/move', { ids: [m], album_id: to });
+		g.db.prepare("INSERT INTO favorites (folder_id, photo_id, client) VALUES (?, ?, 'c9')").run(f2, m);
+		g.db.prepare('UPDATE albums SET cover_photo_id = ? WHERE id = ?').run(m, to);
+		await post('photos/unmove', m3.data.undo);
+		check('a move taken back leaves nothing behind in the other folder', g.one('SELECT album_id AS a FROM photos WHERE id = ?', m).a === from
+			&& g.one('SELECT favorite_count AS n FROM folders WHERE id = ?', f2).n === 0 && g.one('SELECT cover_photo_id AS c FROM albums WHERE id = ?', to).c === null
+			&& !g.one('SELECT 1 AS x FROM favorites WHERE photo_id = ?', m));
+		check('moving photos that are gone answers not found', (await post('photos/move', { ids: [999999], album_id: to })).status === 404);
+
+		// Many favourites in one album: the time must grow with their number, not with its square.
+		const busy = g.album('Busy', 1000, { folder: f1 });
+		g.db.exec(`WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 12)
+			INSERT INTO favorites (folder_id, photo_id, client) SELECT ${f1}, p.id, 'visitor-' || c.n FROM photos p, c WHERE p.album_id = ${busy}`);
+		const d9 = await g.req(`admin/albums/${busy}`, { method: 'DELETE' });
+		const started = Date.now();
+		await g.req(`admin/trash/${d9.data.trash}/restore`, { method: 'POST' });
+		const ms = Date.now() - started;
+		check('an album with 12,000 favourites restores quickly', g.one('SELECT favorite_count AS n FROM folders WHERE id = ?', f1).n === 12000 && ms < 1000, `${ms} ms`);
+		console.log(`      (restore with 12,000 favourites: ${ms} ms)`);
+	}
+
 	console.log('\nStorage: recount, leftovers and the daily record');
 	{
 		const g = await gallery();
@@ -411,6 +545,12 @@ export async function runLibChecks(check) {
 			&& g.one('SELECT COUNT(*) AS n FROM trash').n === 8000, `slowest part ${slowest} ms`);
 		const one = JSON.parse(g.one('SELECT data FROM trash LIMIT 1').data);
 		check('each trash item can restore its photo', one.photo.key.length === 20 && one.album.id === big && one.album.slug === 'big');
+
+		// Undo: 1,000 back in one request, and gone again.
+		const thousand = g.all('SELECT id FROM trash ORDER BY id LIMIT 1000').map(r => r.id);
+		const undo = await timed('admin/trash/restore', { method: 'POST', body: { ids: thousand } });
+		check('undo 1,000 deleted photos in one request', undo.data?.restored === 1000 && g.one('SELECT photo_count AS n FROM albums WHERE id = ?', big).n === 1000, `${undo.ms} ms`);
+		await timed('admin/photos/delete', { method: 'POST', body: { ids: g.ids(big) } });
 
 		// Empty the trash as the admin page does: again while something is left.
 		const filesBefore = g.r2.files.size;

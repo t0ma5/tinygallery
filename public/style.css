@@ -89,7 +89,7 @@ button {
 
 .brand-sub {
 	display: block;
-	font-size: 9px;
+	font-size: 11px;
 	font-weight: 500;
 	color: var(--muted);
 	letter-spacing: .25em;
@@ -323,7 +323,7 @@ button {
 
 .album-card span {
 	color: var(--muted);
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 500;
 	letter-spacing: .2em;
 	text-transform: uppercase;
@@ -367,6 +367,7 @@ button {
 	max-width: 860px;
 	margin: 0 auto;
 	padding: 24px 24px 0;
+	font-weight: 400;
 }
 
 .admin-note {
@@ -414,7 +415,7 @@ button {
 .folder-meta {
 	display: block;
 	color: var(--muted);
-	font-size: 11px;
+	font-size: 13px;
 }
 
 .row-actions {
@@ -423,24 +424,39 @@ button {
 	flex-wrap: wrap;
 }
 
+/* The border is stronger than other lines, so people see where to type. */
 .field {
 	width: 100%;
 	padding: 9px 12px;
-	border: 1px solid var(--line);
+	border: 1px solid var(--muted);
 	background: var(--tile);
 	color: var(--text);
 	font: inherit;
-	font-size: 13px;
+	font-size: 14px;
+	font-weight: 400;
+	min-height: 42px;
 }
 
-.field:focus { outline: 1px solid var(--muted); }
+.field:focus { outline: 1px solid var(--text); border-color: var(--text); }
+.field::placeholder { color: var(--muted); opacity: 1; }
 
-.link-field { color: var(--muted); font-size: 12px; }
+/* Nothing to type here: a link to copy. */
+.link-field { border-color: var(--line); color: var(--muted); font-size: 13px; }
+
+/* <label class="form-field"><span>Name</span><input class="field"></label>: the label is always seen. */
+.form-field { display: block; text-align: left; }
+.form-field > span { display: block; margin-bottom: 4px; color: var(--muted); font-size: 13px; font-weight: 400; }
+
+:is(.btn-small, .btn-outline, .link-btn, .icon-btn, .download-btn):focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 .btn-small {
-	padding: 7px 12px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 34px;
+	padding: 5px 12px;
 	border: 1px solid var(--line);
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 500;
 	letter-spacing: .15em;
 	text-transform: uppercase;
@@ -471,7 +487,7 @@ button {
 
 .cover-picker summary span {
 	color: var(--muted);
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 500;
 	letter-spacing: .2em;
 	text-transform: uppercase;
@@ -514,16 +530,13 @@ button {
 .label {
 	margin-top: 8px;
 	color: var(--muted);
-	font-size: 10px;
-	font-weight: 500;
-	letter-spacing: .2em;
-	text-transform: uppercase;
+	font-size: 13px;
 }
 
 .admin-hint {
 	margin: 4px 0 12px;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: 13px;
 }
 
 select.field { appearance: auto; }
@@ -535,7 +548,8 @@ select.field { appearance: auto; }
 	margin: 0 0 16px;
 }
 
-.inline-form .field { width: auto; flex: 1 1 180px; }
+.inline-form { align-items: flex-end; }
+.inline-form > .field, .inline-form > .form-field { width: auto; flex: 1 1 180px; min-width: 0; }
 .folder-list + .inline-form { margin-top: 32px; }
 
 .link-btn {
@@ -563,7 +577,7 @@ select.field { appearance: auto; }
 }
 
 .album-row[hidden] { display: none; }
-.inline-form .btn-small { padding: 9px 16px; }
+.inline-form .btn-small { min-height: 42px; padding: 5px 16px; }
 
 .album-form {
 	display: grid;
@@ -693,7 +707,7 @@ select.field { appearance: auto; }
 
 .login h1 { margin-bottom: 12px; }
 .login .btn-outline { border-color: var(--text); }
-.login-error { min-height: 1.5em; color: var(--danger); font-size: 12px; }
+.login-error { min-height: 1.5em; color: var(--danger); font-size: 13px; }
 
 .toast {
 	position: fixed;
@@ -701,17 +715,69 @@ select.field { appearance: auto; }
 	bottom: 24px;
 	z-index: 100;
 	transform: translateX(-50%);
-	padding: 10px 18px;
+	display: flex;
+	align-items: center;
+	width: max-content;
+	max-width: min(600px, 100% - 24px);
 	background: var(--text);
 	color: var(--bg);
-	font-size: 12px;
+	font-size: 14px;
+	font-weight: 400;
+	padding: 10px 16px;
+	overflow-wrap: anywhere;
 }
+
+/* The element stays, empty, between messages (ui.js), so screen readers notice each new one. */
+.toast:empty { padding: 0; }
+.toast span { flex: 1; min-width: 0; }
+.toast button { flex: none; min-height: 40px; margin: -10px -16px -10px 0; padding: 0 16px; font-weight: 600; }
+.toast button:focus-visible { outline: 2px solid var(--bg); outline-offset: -4px; }
+
+/* A question in a box of the page (ask in ui.js). */
+.ask {
+	width: min(320px, 100% - 32px);
+	padding: 24px;
+	border: 1px solid var(--line);
+	background: var(--bg);
+	color: var(--text);
+	font-weight: 400;
+}
+
+.ask::backdrop { background: rgba(0, 0, 0, .6); }
+.ask h2 { margin: 0 0 12px; font-size: 16px; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; }
+.ask p { margin: 0 0 20px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.ask .row-actions { justify-content: flex-end; gap: 8px; }
+body:has(dialog:modal) { overflow: hidden; }
+
+/* Many things done in parts (startJob in ui.js): below the header, in view while the page scrolls. */
+.job {
+	position: sticky;
+	top: var(--header);
+	z-index: 9;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	width: min(812px, 100% - 48px);
+	margin: 0 auto;
+	background: var(--bg);
+	font-size: 14px;
+	font-weight: 400;
+}
+
+/* Both would stick to the same place. */
+.job ~ .admin .select-bar { position: static; }
+.job span { flex: 1; }
+.job button { min-height: 40px; }
+.job progress { appearance: none; display: block; width: 100%; height: 2px; border: 0; background: var(--line); }
+.job progress::-webkit-progress-bar { background: var(--line); }
+.job progress::-webkit-progress-value { background: var(--text); }
+.job progress::-moz-progress-bar { background: var(--text); }
 
 .footer {
 	padding: 72px 16px 48px;
 	text-align: center;
 	color: var(--muted);
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 500;
 	letter-spacing: .25em;
 	text-transform: uppercase;
@@ -758,7 +824,7 @@ select.field { appearance: auto; }
 
 .lightbox-count {
 	color: var(--muted);
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 500;
 	letter-spacing: .25em;
 }
@@ -810,7 +876,7 @@ select.field { appearance: auto; }
 
 .download-label {
 	margin-left: 4px;
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 500;
 	letter-spacing: .25em;
 	text-transform: uppercase;
@@ -939,11 +1005,11 @@ select.field { appearance: auto; }
 	gap: 8px;
 	margin: 4px 0 8px;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: 13px;
 	cursor: pointer;
 }
 
-.check input { accent-color: var(--text); }
+.check input, .setting input { flex: none; accent-color: var(--text); }
 
 .folder-settings {
 	grid-column: 1 / -1;
@@ -951,7 +1017,7 @@ select.field { appearance: auto; }
 	flex-wrap: wrap;
 	gap: 8px 24px;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: 13px;
 }
 
 .setting {
@@ -961,12 +1027,13 @@ select.field { appearance: auto; }
 }
 
 .setting b { color: var(--text); font-weight: 500; }
-.date-field { width: auto; padding: 4px 8px; font-size: 12px; color-scheme: dark; }
+.date-field { width: auto; min-height: 34px; padding: 4px 8px; font-size: 13px; color-scheme: dark; }
 
-.password-form { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.password-form { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
 .password-form[hidden] { display: none; }
-.password-form .field { width: auto; flex: 1 1 220px; max-width: 320px; margin: 0; }
-.password-form .check { margin: 0; }
+.password-form .form-field { flex: 1 1 240px; max-width: 320px; }
+.password-form .btn-small { min-height: 42px; }
+.password-form .check { min-height: 42px; margin: 0; }
 /* The admin's own password form sits between the hints of the main page, not inside a folder row. */
 .admin > .password-form { margin: 0 0 16px; }
 .password-form .login-error { flex-basis: 100%; min-height: 0; margin: 0; }
@@ -1023,7 +1090,7 @@ select.field { appearance: auto; }
 	padding: 3px 7px;
 	background: var(--text);
 	color: var(--bg);
-	font-size: 9px;
+	font-size: 11px;
 	font-weight: 600;
 	letter-spacing: .15em;
 	text-transform: uppercase;
@@ -1214,7 +1281,7 @@ select.field { appearance: auto; }
 	background: #fff;
 	color: #111;
 	text-align: center;
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 600;
 	letter-spacing: .12em;
 	text-transform: uppercase;
@@ -1300,13 +1367,52 @@ select.field { appearance: auto; }
 }
 
 .client-row .folder-meta a { text-decoration: underline; text-underline-offset: 3px; }
-.client-facts { display: grid; gap: 2px; justify-items: start; color: var(--muted); font-size: 12px; }
+.client-facts { display: grid; gap: 2px; justify-items: start; color: var(--muted); font-size: 13px; }
 .client-facts b { color: var(--text); font-weight: 500; }
 .panel-actions { margin: 0 0 8px; }
 .billing caption { padding: 0 0 4px; color: var(--muted); font-size: 12px; text-align: left; }
 .billing-wrap + .billing-wrap { margin-top: 20px; }
 
 @media (max-width: 700px) {
-	.notice-line { width: calc(100% - 32px); }
+	.notice-line, .job { width: calc(100% - 32px); }
 	.client-row { grid-template-columns: 1fr; gap: 8px; }
+}
+
+/* Fingers need 48 px, a mouse does not. Text fields at 16 px, or phones zoom into them. Go by the pointer, not by the
+   width: a tablet is wide and still used by finger. */
+@media (pointer: coarse) {
+	.btn-small, .inline-form .btn-small, .password-form .btn-small { min-height: 48px; padding: 5px 16px; }
+	.field { min-height: 48px; font-size: 16px; }
+	.link-field { font-size: 14px; }
+	.icon-btn { width: 48px; height: 48px; }
+	.download-btn { min-width: 48px; height: 48px; justify-content: center; }
+	.header-back { height: 48px; }
+	.fav-filter { min-height: 48px; }
+	.toast button { min-height: 48px; }
+	.job button { min-height: 48px; }
+	.check { min-height: 48px; }
+	.check input, .setting input[type="checkbox"] { width: 20px; height: 20px; flex: none; }
+	.setting { min-height: 48px; }
+	/* In a line of text: the area around the words reacts too, without pushing the lines apart. */
+	.link-btn { padding: 12px 6px; margin: -12px -6px; }
+	.size-switch .link-btn { margin-left: 0; }
+	.job .link-btn { margin: 0 -6px 0 0; }
+	.tile-actions { right: 0; bottom: 0; }
+	.tile-actions .icon-btn { width: 48px; height: 48px; }
+	.drag-handle { width: 32px; height: 48px; }
+	.photo-cell .drag-handle { top: 0; left: 0; width: 44px; height: 44px; }
+	/* A tap on the photo opens it, so its button is not needed here. */
+	.photo-actions [data-open] { display: none; }
+	.photo-actions { padding: 0; background: none; }
+	.photo-actions .btn-small { min-height: 44px; margin-left: auto; padding: 4px 12px; }
+	.trash-photos .btn-small { inset: auto 0 0; min-height: 44px; }
+	.album-row { grid-template-columns: 32px 72px 1fr auto; gap: 12px; }
+	.album-row.no-grip { grid-template-columns: 72px 1fr auto; }
+}
+
+@media (pointer: coarse) and (max-width: 700px) {
+	/* No room for all of them on a phone: these three are one tap away, when the slideshow is stopped. */
+	.lightbox.slideshow :is(#lb-fav, #lb-share, #lb-download) { display: none; }
+	.album-row { grid-template-columns: 32px 56px 1fr; }
+	.album-row.no-grip { grid-template-columns: 56px 1fr; }
 }
