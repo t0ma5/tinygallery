@@ -23,6 +23,8 @@
 	--muted: #8c8c8c;
 	--tile: #1c1c1c;
 	--line: #2c2c2c;
+	--warning: #d9b45a;
+	--danger: #e08080;
 	color-scheme: dark;
 	--gap: 10px;
 	--header: 64px;
@@ -446,7 +448,7 @@ button {
 }
 
 .btn-small:hover { border-color: var(--text); }
-.btn-small.danger { color: #e08080; }
+.btn-small.danger { color: var(--danger); }
 
 .cover-picker { grid-column: 1 / -1; }
 
@@ -691,7 +693,7 @@ select.field { appearance: auto; }
 
 .login h1 { margin-bottom: 12px; }
 .login .btn-outline { border-color: var(--text); }
-.login-error { min-height: 1.5em; color: #e08080; font-size: 12px; }
+.login-error { min-height: 1.5em; color: var(--danger); font-size: 12px; }
 
 .toast {
 	position: fixed;
@@ -1236,47 +1238,57 @@ select.field { appearance: auto; }
 
 /* Storage limit, pause and the owner panel (sites with several clients) */
 
-.banner {
-	margin: 0;
-	padding: 10px var(--stage-pad);
-	border-bottom: 1px solid var(--line);
-	background: #2a2416;
-	color: #f0dca8;
-	font-size: 13px;
+/* What stays true for a while, below the header until its reason is gone: one sentence, two notices at most.
+   Only the text has a colour, never the box: amber (.warning) for what must be seen while nothing is wrong or
+   lost, red (.danger) for what is wrong or blocked. */
+.notice-line {
+	width: min(812px, 100% - 48px);
+	margin: 0 auto 12px;
+	padding: 12px 14px;
+	border: 1px solid var(--muted);
+	font-size: 14px;
 	font-weight: 400;
+	line-height: 1.5;
 }
 
-.admin > .banner { margin: 0 0 16px; padding: 10px 14px; border: 1px solid #4a3f22; }
+.admin > .notice-line { width: auto; margin: 0 0 16px; }
+.notice-line.warning, .storage-warning { color: var(--warning); }
+.notice-line.danger, .storage-warning.danger { color: var(--danger); }
 
-/* The bar says how full; the words beside it say the same, so colour is never the only sign. */
+/* A word or two beside the title when something is not as usual. */
+.header-status {
+	color: var(--muted);
+	font-size: 11px;
+	font-weight: 500;
+	letter-spacing: .1em;
+	text-transform: uppercase;
+}
+
+/* On a narrow phone the status goes below the title, the buttons stay on one line. */
+.header-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; min-width: 0; }
+.header > .row-actions { flex: none; flex-wrap: nowrap; }
+
+/* The bar says how full; the words below it say when that matters, so it needs no colour. */
 .storage-bar {
 	display: block;
 	max-width: 420px;
-	height: 6px;
-	margin: 6px 0 4px;
+	height: 2px;
+	margin: 8px 0;
 	background: var(--line);
 }
 
-.storage-bar > span { display: block; height: 100%; background: #9a9a9a; }
-.storage-bar.warn > span { background: #d9b45a; }
-.storage-bar.high > span, .storage-bar.full > span { background: #e08080; }
-.storage-warning { display: block; color: #f0dca8; font-weight: 500; }
-.storage-warning.high { color: #f0a0a0; }
+.storage-bar > span { display: block; height: 100%; background: var(--text); }
+.storage-warning { display: block; font-size: 13px; font-weight: 400; }
 
 .badge {
-	display: inline-block;
-	padding: 1px 8px;
-	border: 1px solid var(--line);
 	color: var(--muted);
-	font-size: 10px;
+	font-size: 11px;
 	font-weight: 500;
-	letter-spacing: .12em;
+	letter-spacing: .1em;
 	text-transform: uppercase;
-	vertical-align: middle;
 }
 
-.badge.paused { border-color: #4a3f22; color: #f0dca8; }
-.badge.closed { border-color: #5a2c2c; color: #f0a0a0; }
+.badge.paused { color: var(--warning); }
 
 .client-row {
 	display: grid;
@@ -1295,6 +1307,6 @@ select.field { appearance: auto; }
 .billing-wrap + .billing-wrap { margin-top: 20px; }
 
 @media (max-width: 700px) {
-	.banner { padding: 10px 16px; }
+	.notice-line { width: calc(100% - 32px); }
 	.client-row { grid-template-columns: 1fr; gap: 8px; }
 }

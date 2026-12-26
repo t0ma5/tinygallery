@@ -330,21 +330,23 @@ function albumUrl(a) {
 
 const header = () => `
 	<header class="header">
-		<a href="#"><span class="brand-title">Admin</span></a>
+		<div class="header-name"><a href="#"><span class="brand-title">Admin</span></a>${S.asOwner ? '<span class="header-status">Site owner</span>' : ''}</div>
 		<div class="row-actions">
 			<a class="btn-small" href="/" target="_blank" rel="noopener">View site</a>
 			<button class="btn-small" id="logout">Log out</button>
 		</div>
 	</header>
-	${banners()}`;
+	<div id="notices">${notices()}</div>`;
 
-// From the owner panel: who is signed in, and a gallery that is paused or closed.
-function banners() {
+// What stays true for a while: a gallery that is paused or closed (from the owner panel), and full storage. On
+// every page, because uploads happen on the album pages, which have no storage line.
+const storageFull = () => Boolean(S.limit && S.storage && S.storage.bytes >= S.limit);
+function notices() {
 	const lines = [];
-	if (S.asOwner) lines.push('You are signed in as the site owner.');
-	if (S.status === 'paused') lines.push('This gallery is paused: visitors see "This gallery is closed for now", and uploads are off. You can still look at your photos and delete them. Contact the site owner.');
-	if (S.status === 'closed') lines.push('This gallery is closed: visitors see "This gallery is closed for now", uploads are off and the client cannot log in.');
-	return lines.map(l => `<p class="banner" role="status">${l}</p>`).join('');
+	if (S.status === 'paused') lines.push(['warning', 'This gallery is paused by the site owner: visitors see "This gallery is closed for now", and nothing can be uploaded.']);
+	if (S.status === 'closed') lines.push(['warning', 'This gallery is closed: visitors see "This gallery is closed for now", and the client cannot log in.']);
+	if (storageFull()) lines.push(['danger', 'Storage is full: to upload more, delete photos and empty the trash, or ask the site owner for more space.']);
+	return lines.map(([level, l]) => `<p class="notice-line ${level}" role="status">${l}</p>`).join('');
 }
 
 function bindHeader() {
@@ -392,20 +394,23 @@ function limitedStorage(storage, label, rest) {
 	const share = storage.bytes / S.limit;
 	const percent = Math.min(100, Math.floor(share * 100));
 	const used = `${storage.bytes >= 1e9 ? (storage.bytes / 1e9).toFixed(1) : formatBytes(storage.bytes)} of ${limitText(S.limit)}`;
-	const level = share >= 1 ? 'full' : share >= 0.95 ? 'high' : share >= 0.8 ? 'warn' : '';
-	const warning = share >= 1 ? 'Storage is full: nothing more can be uploaded. Delete photos and empty the trash to free space, or ask the site owner for more.'
+	// Full storage has a notice at the top of every page.
+	const warning = share >= 1 ? ''
 		: share >= 0.95 ? `Storage is almost full (${percent}%). Photos in the trash count too: emptying it frees space.`
 		: share >= 0.8 ? `Storage is ${percent}% full. Photos in the trash count too.` : '';
 	return `${label}${used} · ${rest}
-		<span class="storage-bar${level ? ` ${level}` : ''}" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100"
+		<span class="storage-bar" role="progressbar" aria-label="Storage used" aria-valuemin="0" aria-valuemax="100"
 			aria-valuenow="${percent}" aria-valuetext="${used}, ${percent}%"><span style="width: ${percent}%"></span></span>
-		${warning ? `<strong class="storage-warning${level === 'warn' ? '' : ' high'}">${warning}</strong>` : ''}`;
+		${warning ? `<strong class="storage-warning">${warning}</strong>` : ''}`;
 }
 
-// The storage line is on the main page and the billing page; other pages have none.
+// The storage line is on the main page and the billing page; the notices are on every page.
 function drawStorage() {
 	const line = document.getElementById('storage');
 	if (line) line.innerHTML = storageLine(S.storage);
+	const top = document.getElementById('notices');
+	// Only when it changed, or a screen reader would say it again after each count.
+	if (top && top.innerHTML !== notices()) top.innerHTML = notices();
 }
 
 // Counts the bucket on the server. Never fails: answers what the server said, or null when it did not work

@@ -132,14 +132,14 @@ const yearTable = (years, caption) => (years.length ? `
 
 function clientRow(c) {
 	const facts = [];
-	if (c.error) facts.push(`<strong class="storage-warning high">${esc(c.error)}</strong>`);
+	if (c.error) facts.push(`<strong class="storage-warning danger">${esc(c.error)}</strong>`);
 	else if (c.connected) {
 		facts.push(`Storage: ${storageText(c)} · ${plural(c.photos, 'photo')}`);
 		facts.push(`${c.last_login ? `Last login ${timeAgo(c.last_login)}` : 'Never logged in'} · ${c.has_password ? 'password set' : 'no password yet'}`
 			+ (c.invite_expires ? ` · invite open until ${dayName(c.invite_expires)}` : ''));
 	}
 	facts.push(`Price: ${priceText(c)}${c.unpaid ? ` · <b>unpaid ${euros(c.unpaid)}</b>` : c.bills.length ? ' · nothing unpaid' : ''}`);
-	if (c.unpublished) facts.push(`<strong class="storage-warning high">${esc(c.unpublished)}</strong>`);
+	if (c.unpublished) facts.push(`<strong class="storage-warning danger">${esc(c.unpublished)}</strong>`);
 	return `
 		<li class="client-row">
 			<div>
@@ -158,7 +158,7 @@ function renderList() {
 	app.innerHTML = `
 		${header()}
 		<main class="admin">
-			${S.over ? `<p class="banner" role="alert">${esc(S.over)}</p>` : ''}
+			${S.over ? `<p class="notice-line warning" role="alert">${esc(S.over)}</p>` : ''}
 			<h2 class="admin-h">Clients</h2>
 			<p class="admin-hint">New clients are added with the setup script, not here. This panel reads up to ${S.max_clients} clients.</p>
 			<ul class="folder-list">${S.clients.map(clientRow).join('') || '<li class="client-row">No clients yet.</li>'}</ul>
@@ -226,9 +226,10 @@ function renderClient(id) {
 			<h2 class="admin-h">${esc(c.name)} ${statusBadge(c)}</h2>
 			<p class="admin-hint">${c.connected ? `<a href="https://${esc(c.host)}/" target="_blank" rel="noopener">${esc(c.host)}</a> · ` : ''}id ${esc(c.id)}${
 				c.connected && !c.error ? ` · ${storageText(c)} · ${plural(c.photos, 'photo')} · ${c.last_login ? `last login ${timeAgo(c.last_login)}` : 'never logged in'}` : ''}</p>
-			${!c.connected ? '<p class="banner" role="status">Not connected: this client is no longer in CLIENTS. Its bills are kept; its site cannot be reached from here.</p>' : ''}
-			${c.error ? `<p class="banner" role="alert">${esc(c.error)} Changes are saved here and reach the site when its database answers again.</p>` : ''}
-			${c.unpublished ? `<p class="banner" role="alert">${esc(c.unpublished)}</p>` : ''}
+			${!c.connected ? '<p class="notice-line warning" role="status">Not connected: this client is no longer in CLIENTS. Its bills are kept; its site cannot be reached from here.</p>' : ''}
+			${c.error ? `<p class="notice-line danger" role="alert">${esc(c.error)}</p>
+				<p class="admin-hint">Changes are saved here and reach the site when its database answers again.</p>` : ''}
+			${c.unpublished ? `<p class="notice-line danger" role="alert">${esc(c.unpublished)}</p>` : ''}
 
 			${c.connected ? `
 			<div class="row-actions panel-actions">
